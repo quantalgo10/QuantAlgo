@@ -45,3 +45,8 @@ backups/
 # OS
 .DS_Store
 Thumbs.db
+**/node_modules/
+*.pem
+*.key
+id_rsa
+id_ed25519
