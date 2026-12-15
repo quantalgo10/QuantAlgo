@@ -1,0 +1,423 @@
+//@version=6
+strategy("QuantAlgo Sweep CISD V1 | HTF + Premium",
+     overlay=true,
+     initial_capital=100000,
+     pyramiding=0,
+     commission_type=strategy.commission.percent,
+     commission_value=0.03,
+     slippage=1,
+     process_orders_on_close=true,
+     calc_on_every_tick=false,
+     max_lines_count=100,
+     max_labels_count=100,
+     max_boxes_count=50)
+
+//=============================================================================
+// QUANTALGO SWEEP CISD V1 — RESEARCH STRATEGY (SLIM)
+// Spine: HTF liquidity sweep → LTF CISD displacement → structure stop.
+// Long = BUY CE proxy; Short = BUY PE proxy. Not real option orders.
+// Inspired by ICT sweep/CISD flow — NOT a WillyAlgoTrader 1.7.1 port.
+// Prefer 5m chart (auto HTF → 1H). Ablation: Premium OFF (D) vs ON (E).
+//=============================================================================
+
+//------------------------------- Inputs --------------------------------------
+groupQuick = "00. QUICK CONTROLS"
+usePremium  = input.bool(false, "PREMIUM FILTER — ON / OFF", group=groupQuick,
+     tooltip="OFF = ablation D (no free score points). ON = require CE/PE premium symbols (ablation E).")
+minQuality  = input.int(70, "Min quality score", minval=40, maxval=100, group=groupQuick)
+autoHtf     = input.bool(true, "Auto paired HTF", group=groupQuick)
+htfManual   = input.timeframe("60", "Manual HTF", group=groupQuick)
+
+groupHTF = "01. HTF Sweep"
+sweepPrev   = input.bool(true, "Sweep previous HTF high/low", group=groupHTF)
+sweepBody   = input.bool(false, "Require close back into HTF body", group=groupHTF)
+maxWait     = input.int(36, "Max bars after sweep for CISD", minval=3, maxval=200, group=groupHTF)
+firstSweepDay = input.bool(false, "Only first sweep per side per day", group=groupHTF)
+
+groupCISD = "02. CISD Entry"
+dispATR     = input.float(0.5, "CISD displacement body × ATR", minval=0.0, step=0.05, group=groupCISD)
+entryMode   = input.string("Market", "Entry mode", options=["Market", "Limit CISD"], group=groupCISD,
+     tooltip="Market = enter at signal close. Limit CISD = enter when price revisits CISD open (or market if already through).")
+stopBuffer  = input.float(0.1, "Stop buffer × ATR beyond sweep", minval=0.0, step=0.05, group=groupCISD)
+requireBias = input.bool(true, "Require HTF bias align", group=groupCISD)
+
+groupPremium = "03. Option Premium (optional)"
+ceSymbol    = input.symbol("", "CE premium symbol", group=groupPremium)
+peSymbol    = input.symbol("", "PE premium symbol", group=groupPremium)
+premiumFast = input.int(5, "Premium fast EMA", minval=1, group=groupPremium)
+premiumSlow = input.int(13, "Premium slow EMA", minval=2, group=groupPremium)
+
+groupRisk = "04. Risk / Exits"
+atrLen      = input.int(14, "ATR length", minval=1, group=groupRisk)
+rr          = input.float(2.0, "Full target R:R", minval=0.5, step=0.1, group=groupRisk)
+partialAt1R = input.bool(true, "Partial 50% at 1R", group=groupRisk)
+beAfter1R   = input.bool(true, "Break-even after 1R", group=groupRisk)
+maxTradesDay = input.int(3, "Max entries / day", minval=1, maxval=20, group=groupRisk)
+cooldownBars = input.int(3, "Cooldown bars after exit", minval=0, maxval=50, group=groupRisk)
+allowLong   = input.bool(true, "Enable BUY CE proxy", group=groupRisk)
+allowShort  = input.bool(true, "Enable BUY PE proxy", group=groupRisk)
+minRiskATR  = input.float(0.25, "Min risk × ATR (0=off)", minval=0.0, step=0.05, group=groupRisk)
+maxRiskATR  = input.float(3.0, "Max risk × ATR (0=off)", minval=0.0, step=0.25, group=groupRisk)
+
+groupDisp = "05. Display"
+showLevels  = input.bool(true, "Show sweep / CISD levels", group=groupDisp)
+showSignals = input.bool(true, "Show entry labels", group=groupDisp)
+showDash    = input.bool(true, "Show dashboard", group=groupDisp)
+
+//------------------------------- HTF pair ------------------------------------
+htfTF = autoHtf ? (
+     timeframe.in_seconds() <= 60   ? "15"  :
+     timeframe.in_seconds() <= 180  ? "30"  :
+     timeframe.in_seconds() <= 300  ? "60"  :
+     timeframe.in_seconds() <= 900  ? "240" :
+     timeframe.in_seconds() <= 3600 ? "D"   :
+     timeframe.in_seconds() <= 14400 ? "W"  : "M") : htfManual
+
+if barstate.isfirst and timeframe.in_seconds(htfTF) <= timeframe.in_seconds(timeframe.period)
+    runtime.error("HTF must be higher than chart timeframe")
+
+//------------------------------- Series --------------------------------------
+atrVal = ta.atr(atrLen)
+
+// Confirmed HTF OHLC (no lookahead). [1] = last closed HTF candle.
+[htfO, htfH, htfL, htfC] = request.security(syminfo.tickerid, htfTF,
+     [open, high, low, close], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+htfO1 = htfO[1]
+htfH1 = htfH[1]
+htfL1 = htfL[1]
+htfC1 = htfC[1]
+htfBodyTop = math.max(htfO1, htfC1)
+htfBodyBot = math.min(htfO1, htfC1)
+
+// HTF bias from last closed HTF vs prior closed HTF
+[htfH2, htfL2] = request.security(syminfo.tickerid, htfTF,
+     [high[1], low[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+htfBias = htfC1 > htfH2 ? 1 : htfC1 < htfL2 ? -1 : htfL1 < htfL2 and htfC1 > htfL2 ? 1 : htfH1 > htfH2 and htfC1 < htfH2 ? -1 : 0
+
+//------------------------------- Premium -------------------------------------
+ceClose = usePremium and str.length(ceSymbol) > 0 ? request.security(ceSymbol, timeframe.period, close, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off) : na
+peClose = usePremium and str.length(peSymbol) > 0 ? request.security(peSymbol, timeframe.period, close, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off) : na
+ceFastE = ta.ema(ceClose, premiumFast)
+ceSlowE = ta.ema(ceClose, premiumSlow)
+peFastE = ta.ema(peClose, premiumFast)
+peSlowE = ta.ema(peClose, premiumSlow)
+cePremiumMom = usePremium and not na(ceClose) and ceFastE > ceSlowE and ceClose > ceClose[1]
+pePremiumMom = usePremium and not na(peClose) and peFastE > peSlowE and peClose > peClose[1]
+cePremiumGate = not usePremium or cePremiumMom
+pePremiumGate = not usePremium or pePremiumMom
+
+//------------------------------- HTF sweeps ----------------------------------
+sellSideSweep = sweepPrev and not na(htfL1) and low < htfL1 and (not sweepBody or (close > htfBodyBot and close <= htfBodyTop))
+buySideSweep  = sweepPrev and not na(htfH1) and high > htfH1 and (not sweepBody or (close < htfBodyTop and close >= htfBodyBot))
+
+var int lastSslBar = na
+var int lastBslBar = na
+var float sslLevel = na
+var float bslLevel = na
+var int sslDayCount = 0
+var int bslDayCount = 0
+var int dayKey = na
+thisDay = year(time) * 10000 + month(time) * 100 + dayofmonth(time)
+if na(dayKey) or thisDay != dayKey
+    dayKey := thisDay
+    sslDayCount := 0
+    bslDayCount := 0
+
+if sellSideSweep and (not firstSweepDay or sslDayCount == 0)
+    lastSslBar := bar_index
+    sslLevel := htfL1
+    sslDayCount += 1
+if buySideSweep and (not firstSweepDay or bslDayCount == 0)
+    lastBslBar := bar_index
+    bslLevel := htfH1
+    bslDayCount += 1
+
+sslWindow = not na(lastSslBar) and bar_index - lastSslBar <= maxWait and bar_index >= lastSslBar
+bslWindow = not na(lastBslBar) and bar_index - lastBslBar <= maxWait and bar_index >= lastBslBar
+
+//------------------------------- CISD tracking -------------------------------
+// Bullish CISD after SSL: down-close run, then close > run open with displacement.
+var bool  bullInRun = false
+var float bullRunOpen = na
+var float bullRunLow = na
+var int   bullRunStart = na
+var bool  bullCisd = false
+var float bullCisdLvl = na
+var int   bullCisdBar = na
+var float bullExt = na
+
+var bool  bearInRun = false
+var float bearRunOpen = na
+var float bearRunHigh = na
+var int   bearRunStart = na
+var bool  bearCisd = false
+var float bearCisdLvl = na
+var int   bearCisdBar = na
+var float bearExt = na
+
+// Reset context when new sweep starts
+if sellSideSweep
+    bullInRun := false
+    bullCisd := false
+    bullCisdLvl := na
+    bullCisdBar := na
+    bullExt := low
+if buySideSweep
+    bearInRun := false
+    bearCisd := false
+    bearCisdLvl := na
+    bearCisdBar := na
+    bearExt := high
+
+if sslWindow
+    bullExt := na(bullExt) ? low : math.min(bullExt, low)
+    if close < open
+        if not bullInRun
+            bullInRun := true
+            bullRunOpen := open
+            bullRunLow := low
+            bullRunStart := bar_index
+        else
+            bullRunLow := math.min(bullRunLow, low)
+    else
+        if bullInRun and not bullCisd and not na(bullRunOpen)
+            bodyOk = (close - open) >= dispATR * atrVal
+            if close > bullRunOpen and bodyOk
+                bullCisd := true
+                bullCisdLvl := bullRunOpen
+                bullCisdBar := bar_index
+        bullInRun := false
+
+if bslWindow
+    bearExt := na(bearExt) ? high : math.max(bearExt, high)
+    if close > open
+        if not bearInRun
+            bearInRun := true
+            bearRunOpen := open
+            bearRunHigh := high
+            bearRunStart := bar_index
+        else
+            bearRunHigh := math.max(bearRunHigh, high)
+    else
+        if bearInRun and not bearCisd and not na(bearRunOpen)
+            bodyOk = (open - close) >= dispATR * atrVal
+            if close < bearRunOpen and bodyOk
+                bearCisd := true
+                bearCisdLvl := bearRunOpen
+                bearCisdBar := bar_index
+        bearInRun := false
+
+// Expire windows
+if not sslWindow
+    bullCisd := false
+if not bslWindow
+    bearCisd := false
+
+//------------------------------- Quality score -------------------------------
+// Max 100 with premium ON; 85 with OFF (no phantom +15).
+scoreMax = usePremium ? 100 : 85
+ceScore =
+     (sslWindow ? 20 : 0) +
+     (bullCisd ? 25 : 0) +
+     (htfBias == 1 ? 15 : 0) +
+     (not na(bullExt) and close > bullExt ? 10 : 0) +
+     (dispATR == 0 or (bullCisd and (close - open) >= dispATR * atrVal) ? 10 : 0) +
+     (cePremiumMom ? 15 : 0) +
+     (sslWindow and bar_index - lastSslBar <= math.max(6, int(maxWait / 3)) ? 5 : 0)
+
+peScore =
+     (bslWindow ? 20 : 0) +
+     (bearCisd ? 25 : 0) +
+     (htfBias == -1 ? 15 : 0) +
+     (not na(bearExt) and close < bearExt ? 10 : 0) +
+     (dispATR == 0 or (bearCisd and (open - close) >= dispATR * atrVal) ? 10 : 0) +
+     (pePremiumMom ? 15 : 0) +
+     (bslWindow and bar_index - lastBslBar <= math.max(6, int(maxWait / 3)) ? 5 : 0)
+
+effMinQ = usePremium ? minQuality : int(math.round(minQuality * 85.0 / 100.0))
+
+//------------------------------- Trade limits --------------------------------
+var int tradesToday = 0
+var int lastTradeDay = na
+var int lastExitBar = na
+if na(lastTradeDay) or thisDay != lastTradeDay
+    tradesToday := 0
+    lastTradeDay := thisDay
+if strategy.position_size == 0 and strategy.position_size[1] != 0
+    lastExitBar := bar_index
+inCooldown = not na(lastExitBar) and (bar_index - lastExitBar) < cooldownBars
+canTrade = tradesToday < maxTradesDay and not inCooldown
+
+//------------------------------- Signals -------------------------------------
+newBullCisd = bullCisd and not bullCisd[1]
+newBearCisd = bearCisd and not bearCisd[1]
+
+longSl = (na(bullExt) ? sslLevel : math.min(bullExt, sslLevel)) - stopBuffer * atrVal
+shortSl = (na(bearExt) ? bslLevel : math.max(bearExt, bslLevel)) + stopBuffer * atrVal
+
+longEntryPx = entryMode == "Limit CISD" and not na(bullCisdLvl) ? bullCisdLvl : close
+shortEntryPx = entryMode == "Limit CISD" and not na(bearCisdLvl) ? bearCisdLvl : close
+
+longRisk = longEntryPx - longSl
+shortRisk = shortSl - shortEntryPx
+longRiskOk = longRisk > 0 and (minRiskATR == 0 or longRisk >= minRiskATR * atrVal) and (maxRiskATR == 0 or longRisk <= maxRiskATR * atrVal)
+shortRiskOk = shortRisk > 0 and (minRiskATR == 0 or shortRisk >= minRiskATR * atrVal) and (maxRiskATR == 0 or shortRisk <= maxRiskATR * atrVal)
+
+biasLongOk = not requireBias or htfBias >= 0
+biasShortOk = not requireBias or htfBias <= 0
+
+ceSignal = allowLong and newBullCisd and cePremiumGate and ceScore >= effMinQ and longRiskOk and biasLongOk and canTrade and close > longSl
+peSignal = allowShort and newBearCisd and pePremiumGate and peScore >= effMinQ and shortRiskOk and biasShortOk and canTrade and close < shortSl
+
+var float frozenLongSl = na
+var float frozenShortSl = na
+var float frozenLongTp1 = na
+var float frozenLongTp2 = na
+var float frozenShortTp1 = na
+var float frozenShortTp2 = na
+
+if ceSignal and strategy.position_size <= 0
+    strategy.close("BUY_PE")
+    strategy.cancel("BUY_PE")
+    entryPx = entryMode == "Limit CISD" and not na(bullCisdLvl) and close > bullCisdLvl ? bullCisdLvl : close
+    frozenLongSl := longSl
+    riskDist = entryPx - longSl
+    frozenLongTp1 := entryPx + riskDist
+    frozenLongTp2 := entryPx + riskDist * rr
+    frozenShortSl := na
+    if entryMode == "Limit CISD" and close > bullCisdLvl
+        strategy.entry("BUY_CE", strategy.long, limit=bullCisdLvl, comment="CE CISD limit")
+    else
+        strategy.entry("BUY_CE", strategy.long, comment="BUY CE CISD")
+    tradesToday += 1
+
+if peSignal and strategy.position_size >= 0
+    strategy.close("BUY_CE")
+    strategy.cancel("BUY_CE")
+    entryPx = entryMode == "Limit CISD" and not na(bearCisdLvl) and close < bearCisdLvl ? bearCisdLvl : close
+    frozenShortSl := shortSl
+    riskDist = shortSl - entryPx
+    frozenShortTp1 := entryPx - riskDist
+    frozenShortTp2 := entryPx - riskDist * rr
+    frozenLongSl := na
+    if entryMode == "Limit CISD" and close < bearCisdLvl
+        strategy.entry("BUY_PE", strategy.short, limit=bearCisdLvl, comment="PE CISD limit")
+    else
+        strategy.entry("BUY_PE", strategy.short, comment="BUY PE CISD")
+    tradesToday += 1
+
+//------------------------------- Exits ---------------------------------------
+var bool longHit1R = false
+var bool shortHit1R = false
+
+if strategy.position_size > 0 and not na(frozenLongSl)
+    if strategy.position_size[1] <= 0
+        longHit1R := false
+        // Re-anchor TPs to fill price if limit filled away from plan
+        entry = strategy.position_avg_price
+        riskDist = entry - frozenLongSl
+        if riskDist > 0
+            frozenLongTp1 := entry + riskDist
+            frozenLongTp2 := entry + riskDist * rr
+    if high >= frozenLongTp1
+        longHit1R := true
+    if partialAt1R
+        strategy.exit("CE TP1", from_entry="BUY_CE", limit=frozenLongTp1, qty_percent=50)
+    exitStop = longHit1R and beAfter1R ? math.max(frozenLongSl, strategy.position_avg_price) : frozenLongSl
+    strategy.exit("CE SL/TP", from_entry="BUY_CE", stop=exitStop, limit=frozenLongTp2)
+else if strategy.position_size == 0
+    longHit1R := false
+
+if strategy.position_size < 0 and not na(frozenShortSl)
+    if strategy.position_size[1] >= 0
+        shortHit1R := false
+        entry = strategy.position_avg_price
+        riskDist = frozenShortSl - entry
+        if riskDist > 0
+            frozenShortTp1 := entry - riskDist
+            frozenShortTp2 := entry - riskDist * rr
+    if low <= frozenShortTp1
+        shortHit1R := true
+    if partialAt1R
+        strategy.exit("PE TP1", from_entry="BUY_PE", limit=frozenShortTp1, qty_percent=50)
+    exitStop = shortHit1R and beAfter1R ? math.min(frozenShortSl, strategy.position_avg_price) : frozenShortSl
+    strategy.exit("PE SL/TP", from_entry="BUY_PE", stop=exitStop, limit=frozenShortTp2)
+else if strategy.position_size == 0
+    shortHit1R := false
+
+//------------------------------- Visuals -------------------------------------
+var line sslLine = na
+var line bslLine = na
+var line bullCisdLine = na
+var line bearCisdLine = na
+
+if showLevels and sellSideSweep
+    if not na(sslLine)
+        line.delete(sslLine)
+    sslLine := line.new(bar_index, htfL1, bar_index + 12, htfL1,
+         color=color.new(color.lime, 20), width=2, style=line.style_dashed)
+if showLevels and buySideSweep
+    if not na(bslLine)
+        line.delete(bslLine)
+    bslLine := line.new(bar_index, htfH1, bar_index + 12, htfH1,
+         color=color.new(color.red, 20), width=2, style=line.style_dashed)
+if showLevels and newBullCisd
+    if not na(bullCisdLine)
+        line.delete(bullCisdLine)
+    bullCisdLine := line.new(bullRunStart, bullCisdLvl, bar_index + 8, bullCisdLvl,
+         color=color.new(color.teal, 10), width=2)
+if showLevels and newBearCisd
+    if not na(bearCisdLine)
+        line.delete(bearCisdLine)
+    bearCisdLine := line.new(bearRunStart, bearCisdLvl, bar_index + 8, bearCisdLvl,
+         color=color.new(color.orange, 10), width=2)
+
+plotshape(sellSideSweep, title="SSL", style=shape.triangleup, location=location.belowbar,
+     color=color.lime, size=size.tiny, text="SSL")
+plotshape(buySideSweep, title="BSL", style=shape.triangledown, location=location.abovebar,
+     color=color.red, size=size.tiny, text="BSL")
+plotshape(showSignals and ceSignal, title="BUY CE", style=shape.labelup, location=location.belowbar,
+     color=color.green, textcolor=color.white, text="BUY CE", size=size.small)
+plotshape(showSignals and peSignal, title="BUY PE", style=shape.labeldown, location=location.abovebar,
+     color=color.red, textcolor=color.white, text="BUY PE", size=size.small)
+
+//------------------------------- Dashboard -----------------------------------
+var table dash = table.new(position.top_right, 2, 14, border_width=1, frame_color=color.gray)
+
+f_cell(row, lab, val, col) =>
+    table.cell(dash, 0, row, lab, text_color=color.white, bgcolor=color.black, text_size=size.small)
+    table.cell(dash, 1, row, val, text_color=color.white, bgcolor=col, text_size=size.small)
+
+if barstate.islast and showDash
+    table.cell(dash, 0, 0, "QA SWEEP CISD V1", text_color=color.white, bgcolor=color.rgb(20, 70, 90), text_size=size.normal)
+    table.cell(dash, 1, 0, timeframe.period + "→" + htfTF, text_color=color.white, bgcolor=color.rgb(20, 70, 90), text_size=size.normal)
+    f_cell(1, "HTF bias", htfBias == 1 ? "BULL" : htfBias == -1 ? "BEAR" : "NEUTRAL",
+         htfBias == 1 ? color.green : htfBias == -1 ? color.red : color.gray)
+    f_cell(2, "SSL window", sslWindow ? "ACTIVE" : "—", sslWindow ? color.green : color.gray)
+    f_cell(3, "BSL window", bslWindow ? "ACTIVE" : "—", bslWindow ? color.red : color.gray)
+    f_cell(4, "Bull CISD", bullCisd ? str.tostring(bullCisdLvl, format.mintick) : "WAIT", bullCisd ? color.teal : color.gray)
+    f_cell(5, "Bear CISD", bearCisd ? str.tostring(bearCisdLvl, format.mintick) : "WAIT", bearCisd ? color.orange : color.gray)
+    f_cell(6, "CE quality", str.tostring(ceScore) + "/" + str.tostring(scoreMax) + " need " + str.tostring(effMinQ),
+         ceScore >= effMinQ ? color.green : color.gray)
+    f_cell(7, "PE quality", str.tostring(peScore) + "/" + str.tostring(scoreMax) + " need " + str.tostring(effMinQ),
+         peScore >= effMinQ ? color.red : color.gray)
+    f_cell(8, "Premium", usePremium ? (cePremiumMom or pePremiumMom ? "ON · MOM OK" : "ON · WAIT") : "OFF · no +15",
+         usePremium ? color.blue : color.orange)
+    f_cell(9, "Trades today", str.tostring(tradesToday) + "/" + str.tostring(maxTradesDay) + (inCooldown ? " CD" : ""),
+         canTrade ? color.green : color.orange)
+    f_cell(10, "SIGNAL", ceSignal ? "BUY CE" : peSignal ? "BUY PE" : "WAIT",
+         ceSignal ? color.green : peSignal ? color.red : color.gray)
+    f_cell(11, "Sweep L / H",
+         (na(sslLevel) ? "—" : str.tostring(sslLevel, format.mintick)) + " / " +
+         (na(bslLevel) ? "—" : str.tostring(bslLevel, format.mintick)), color.new(color.navy, 20))
+    f_cell(12, "Entry mode", entryMode, color.gray)
+    f_cell(13, "Tip", "5m chart · CRUDE/FUT · E=Premium ON", color.new(color.navy, 30))
+
+if barstate.islast and not showDash
+    table.clear(dash, 0, 0, 1, 13)
+
+//------------------------------- Alerts --------------------------------------
+alertcondition(ceSignal, title="QuantAlgo CISD BUY CE", message="Sweep CISD V1: BUY CE proxy {{ticker}} {{interval}}")
+alertcondition(peSignal, title="QuantAlgo CISD BUY PE", message="Sweep CISD V1: BUY PE proxy {{ticker}} {{interval}}")
+alertcondition(sellSideSweep, title="HTF Sell-side Sweep", message="HTF SSL sweep {{ticker}} {{interval}}")
+alertcondition(buySideSweep, title="HTF Buy-side Sweep", message="HTF BSL sweep {{ticker}} {{interval}}")

@@ -1,0 +1,55 @@
+# Prometheus configuration for QuantAlgo Trading System
+# =====================================================
+
+global:
+  scrape_interval: 15s      # Default scrape interval
+  evaluation_interval: 15s  # How often to evaluate alert rules
+  external_labels:
+    monitor: 'quantalgo-monitor'
+
+# Alert rules file (optional)
+rule_files:
+  - 'alert_rules.yml'
+
+# Alerting configuration (optional - connect to Alertmanager)
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ['alertmanager:9093']
+
+# Scrape configurations
+scrape_configs:
+  # ============ QuantAlgo Trading Bot ============
+  - job_name: 'quantalgo'
+    static_configs:
+      - targets: ['192.168.29.247:8000']
+        labels:
+          environment: 'local'
+          instance: 'backend-api'
+          job: 'quantalgo-backend'
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+    scrape_timeout: 5s
+
+  # ============ Prometheus Self-Monitoring ============
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # ============ Optional: Database Exporters ============
+  # Uncomment and add exporters to docker-compose if needed
+  
+  # Redis Exporter
+  # - job_name: 'redis'
+  #   static_configs:
+  #     - targets: ['redis-exporter:9121']
+
+  # PostgreSQL Exporter  
+  # - job_name: 'postgresql'
+  #   static_configs:
+  #     - targets: ['postgres-exporter:9187']
+
+  # QuestDB (if it exposes metrics)
+  # - job_name: 'questdb'
+  #   static_configs:
+  #     - targets: ['questdb:9003']

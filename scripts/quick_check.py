@@ -1,0 +1,11 @@
+import psycopg2
+conn = psycopg2.connect(dbname='quantalgo_db', user='postgres', password='postgres', host='localhost', port='5432')
+cur = conn.cursor()
+cur.execute('SELECT COUNT(*) FROM instruments WHERE updated_date = CURRENT_DATE')
+print(f"Total: {cur.fetchone()[0]:,}")
+cur.execute("SELECT COUNT(*) FROM instruments WHERE exch_seg = 'MCX' AND updated_date = CURRENT_DATE")
+print(f"MCX: {cur.fetchone()[0]:,}")
+cur.execute("SELECT COUNT(*) FROM instruments WHERE symbol LIKE '%CRUDEOIL%' AND updated_date = CURRENT_DATE")
+print(f"CRUDEOIL: {cur.fetchone()[0]:,}")
+cur.close()
+conn.close()

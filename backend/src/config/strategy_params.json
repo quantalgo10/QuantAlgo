@@ -1,0 +1,544 @@
+{
+  "_comment": "COMPREHENSIVE STRATEGY PARAMETERS - SINGLE SOURCE OF TRUTH",
+  "_updated": "2025-11-14 - Added timeframe configuration",
+  "_version": "3.1",
+  "timeframe": {
+    "strategy_interval": "1min",
+    "_comment": "Interval for OHLC aggregation and indicator calculation. Options: 1s, 5s, 10s, 30s, 1min, 5min",
+    "_note": "All indicators (Fast EMA, Slow EMA, RSI, VWAP, ATR, MACD) are calculated on candles of this interval"
+  },
+  "technical_indicators": {
+    "fast_ema_period": 5,
+    "slow_ema_period": 21,
+    "rsi_period": 9,
+    "atr_period": 14,
+    "vwap_period": 20,
+    "volume_ma_period": 5,
+    "oi_ma_period": 5,
+    "use_fast_ema": true,
+    "use_slow_ema": true,
+    "use_rsi": true,
+    "use_atr": true,
+    "use_vwap": true,
+    "use_volume": true,
+    "use_oi": true
+  },
+  "signal_thresholds": {
+    "rsi_oversold": 25,
+    "rsi_overbought": 75,
+    "base_threshold": 0.55,
+    "min_threshold": 0.45,
+    "max_threshold": 0.7,
+    "volume_surge_factor": 2.5,
+    "min_volume_increase": 0.4,
+    "min_oi_increase": 0.6,
+    "volatility_threshold": 0.02,
+    "_comment": "AUTOMATION: base_threshold is warm-up seed only. Live threshold = percentile / DynamicParamOptimizer / IV-regime overlays. min/max are hard clamps."
+  },
+  "adaptive_threshold": {
+    "_comment": "AUTOMATION: clamps + overlay sizes. Live threshold comes from score percentile then market adapters — not a fixed JSON knob.",
+    "percentile_min": 0.35,
+    "percentile_max": 0.6,
+    "percentile_target": 75,
+    "min_scores_for_percentile": 12,
+    "iv_adjustments": {
+      "high_iv_penalty": 0.1,
+      "medium_iv_penalty": 0.05,
+      "low_iv_bonus": -0.05
+    },
+    "regime_adjustments": {
+      "trending_bonus": -0.03,
+      "volatile_penalty": 0.08,
+      "ranging_penalty": 0.05
+    },
+    "greeks_adjustments": {
+      "optimal_delta_bonus": -0.03,
+      "extreme_delta_penalty": 0.05,
+      "high_gamma_penalty": 0.02
+    },
+    "rsi_adjustments": {
+      "extreme_rsi_bonus": -0.05,
+      "neutral_rsi_penalty": 0.02
+    },
+    "time_adjustments": {
+      "noisy_hour_penalty": 0.05,
+      "calm_hour_bonus": -0.02
+    },
+    "performance_adjustments": {
+      "losing_streak_penalty": 0.08,
+      "winning_streak_bonus": -0.02
+    }
+  },
+  "adaptive_persistence": {
+    "_comment": "AUTOMATION: base_seconds = warm-up seed. Live confirmation time from DynamicParamOptimizer + IV/regime/score/volume/time. min/max are hard clamps.",
+    "base_seconds": 25,
+    "min_seconds": 15,
+    "max_seconds": 90,
+    "iv_adjustments": {
+      "high_iv_add": 20,
+      "medium_iv_add": 10,
+      "low_iv_subtract": 8
+    },
+    "regime_adjustments": {
+      "trending_subtract": 8,
+      "volatile_add": 15,
+      "ranging_add": 10
+    },
+    "score_adjustments": {
+      "strong_score_subtract": 8,
+      "good_score_subtract": 4,
+      "weak_score_add": 10
+    },
+    "volume_adjustments": {
+      "surge_subtract": 10,
+      "good_subtract": 5,
+      "low_add": 8
+    },
+    "time_adjustments": {
+      "opening_add": 15,
+      "closing_add": 10,
+      "calm_subtract": 3
+    }
+  },
+  "greeks_filters": {
+    "max_delta": 0.7,
+    "min_delta": 0.15,
+    "max_theta": -0.7,
+    "max_iv": 0.7,
+    "min_iv": 0.05,
+    "max_iv_threshold": 0.6,
+    "min_time_decay_acceptable": -1.0,
+    "optimal_delta_range": [
+      0.3,
+      0.7
+    ],
+    "gamma_threshold": 0.001
+  },
+  "risk_management": {
+    "stop_loss_percentage": 0.25,
+    "target_percentage": 0.4,
+    "trailing_sl_percentage": 0.2,
+    "trailing_sl_distance": 0.1,
+    "partial_exit_percentage": 0.5,
+    "partial_exit_target": 0.15,
+    "dynamic_exits": {
+      "_comment": "AUTOMATED targets: TP/partial = R × stop_distance (ATR stop), scaled by regime/IV/score. Replaces fixed +40% target vs tight ATR stop mismatch.",
+      "enabled": true,
+      "reward_R": 1.5,
+      "partial_R": 0.75,
+      "min_target_pct": 0.08,
+      "max_target_pct": 0.32,
+      "min_partial_pct": 0.05,
+      "max_partial_pct": 0.16,
+      "regime_reward_mult": {
+        "trending": 1.25,
+        "ranging": 1.0,
+        "volatile": 0.85
+      },
+      "iv_reward_mult": {
+        "high_iv": 1.15,
+        "medium_iv": 1.0,
+        "low_iv": 0.9
+      },
+      "score_strength": {
+        "enabled": true,
+        "strong_edge_ratio": 1.15,
+        "weak_edge_ratio": 1.0,
+        "strong_R_mult": 1.2,
+        "weak_R_mult": 0.85
+      }
+    },
+    "trail_arm": {
+      "_comment": "Arm trail when unrealized >= R_multiple * stop_distance (ATR/regime/IV scaled). trailing_sl_percentage is legacy fallback only.",
+      "enabled": true,
+      "R_multiple": 0.5,
+      "regime_multipliers": {
+        "trending": 1.3,
+        "ranging": 1.0,
+        "volatile": 0.8
+      },
+      "iv_multipliers": {
+        "high_iv": 1.25,
+        "medium_iv": 1.0,
+        "low_iv": 0.85
+      },
+      "score_strength": {
+        "enabled": true,
+        "strong_edge_ratio": 1.15,
+        "weak_edge_ratio": 1.0,
+        "strong_R_mult": 1.15,
+        "weak_R_mult": 0.85
+      }
+    },
+    "_day_gates_note": "NOT engine SSOT — day gates live in Settings→Risk (risk_settings_store / live_engine)",
+    "daily_loss_cap": 2000,
+    "max_trades_per_day": 8,
+    "atr_multiplier_trending": 2.0,
+    "atr_multiplier_ranging": 1.2,
+    "min_stop_distance_percentage": 0.01,
+    "advanced_trailing": {
+      "_comment": "Advanced trailing profit and loss system",
+      "enabled": true,
+      "mode": "PROFIT_LADDER",
+      "modes_available": [
+        "BASIC",
+        "VOLATILITY_ADJUSTED",
+        "TIME_DECAY",
+        "GREEKS_AWARE",
+        "PROFIT_LADDER"
+      ],
+      "profit_ladder": {
+        "enabled": true,
+        "levels": {
+          "0_20_percent": {
+            "trailing_distance": 0.08,
+            "description": "0-20% profit: 8% trailing"
+          },
+          "20_50_percent": {
+            "trailing_distance": 0.06,
+            "description": "20-50% profit: 6% trailing"
+          },
+          "50_100_percent": {
+            "trailing_distance": 0.04,
+            "description": "50-100% profit: 4% trailing"
+          },
+          "100_plus_percent": {
+            "trailing_distance": 0.03,
+            "description": "100%+ profit: 3% trailing"
+          }
+        },
+        "trailing_target_enabled": true,
+        "trailing_target_distance": 0.1
+      },
+      "volatility_adjustment": {
+        "enabled": true,
+        "high_iv_threshold": 0.5,
+        "low_iv_threshold": 0.2,
+        "high_iv_multiplier": 1.5,
+        "low_iv_multiplier": 0.7,
+        "high_atr_threshold": 0.03,
+        "low_atr_threshold": 0.01,
+        "atr_multiplier": 1.2
+      },
+      "time_decay_adjustment": {
+        "enabled": false,
+        "start_tightening_after_hours": 4,
+        "tightening_rate_per_hour": 0.1,
+        "minimum_distance": 0.03
+      },
+      "greeks_adjustment": {
+        "enabled": false,
+        "high_delta_threshold": 0.7,
+        "low_delta_threshold": 0.3,
+        "high_theta_threshold": 2.0,
+        "high_gamma_threshold": 0.05,
+        "delta_tight_multiplier": 0.8,
+        "delta_wide_multiplier": 1.3,
+        "theta_multiplier": 0.9,
+        "gamma_multiplier": 1.2
+      }
+    },
+    "iv_auto_adjust": {
+      "_comment": "Auto-adjust risk params based on IV environment",
+      "enabled": true,
+      "high_iv_threshold": 0.45,
+      "low_iv_threshold": 0.2,
+      "adjustments": {
+        "high_iv": {
+          "stop_loss_multiplier": 1.5,
+          "target_multiplier": 1.3,
+          "position_size_multiplier": 0.7,
+          "trailing_distance_multiplier": 1.3
+        },
+        "medium_iv": {
+          "stop_loss_multiplier": 1.0,
+          "target_multiplier": 1.0,
+          "position_size_multiplier": 1.0,
+          "trailing_distance_multiplier": 1.0
+        },
+        "low_iv": {
+          "stop_loss_multiplier": 0.8,
+          "target_multiplier": 0.9,
+          "position_size_multiplier": 1.2,
+          "trailing_distance_multiplier": 0.8
+        }
+      }
+    },
+    "reversal_flip": {
+      "_comment": "Dynamic signal flip: opposite live dynamic_THR + adaptive persistence + R×stop adverse. No fixed 0.70/-10%/30s.",
+      "enabled": true,
+      "mode": "dynamic_signal",
+      "only_when_losing": true,
+      "min_loss_R": 0.5,
+      "min_hold_before_flip_seconds": 60,
+      "max_flips_per_day": 3
+    }
+  },
+  "position_sizing": {
+    "base_position_size": 0.02,
+    "min_position_size": 1,
+    "volatility_adjustment_factor": 0.5,
+    "institutional_boost_factor": 1.5,
+    "max_position_multiplier": 2.0
+  },
+  "trading_session": {
+    "start_time": "09:00",
+    "end_time": "23:55",
+    "eod_square_off_time": "23:45",
+    "timezone": "Asia/Kolkata"
+  },
+  "option_validation": {
+    "min_option_value_score": 0.3,
+    "max_moneyness": 0.15,
+    "min_time_value": 0.01,
+    "max_reasonable_price_multiplier": 2.0,
+    "min_symbol_length": 10,
+    "required_months": [
+      "JAN",
+      "FEB",
+      "MAR",
+      "APR",
+      "MAY",
+      "JUN",
+      "JUL",
+      "AUG",
+      "SEP",
+      "OCT",
+      "NOV",
+      "DEC"
+    ],
+    "weekly_month_codes": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "O", "N", "D"],
+    "_comment": "Monthly symbols embed JAN..DEC. Weekly index options use YY+M+DD (O=Oct,N=Nov,D=Dec)."
+  },
+  "signal_weights": {
+    "price_momentum": 0.23,
+    "greeks_edge": 0.25,
+    "volatility_edge": 0.11,
+    "volume_surge": 0.11,
+    "oi_momentum": 0.09,
+    "market_depth_bonus": 0.0,
+    "rsi_confirmation": 0.13,
+    "macd_confirmation": 0.08,
+    "_comment": "Depth weight parked at 0 (feed not wired). MACD is a real score driver. Sum of active weights = 1.00. Entry threshold SSOT = percentile of recent scores."
+  },
+  "entry_quality": {
+    "_comment": "Dual engines → quality 0-100 + confidence 0-1. Soft gate: quality reject_below OR confidence reject_below. Low confidence forces caution boost. Premium SMA 18/50/200 = EQ evidence only (never hard entry). No MACD/SMA-alone hard reject.",
+    "enabled": true,
+    "weights": {
+      "underlying_trend_alignment": 17,
+      "option_macd_momentum": 11,
+      "ema_trend": 11,
+      "vwap_confirmation": 11,
+      "rsi": 8,
+      "volume_confirmation": 8,
+      "greeks_delta_quality": 7,
+      "oi_confirmation": 5,
+      "iv_regime": 7,
+      "gamma_responsiveness": 6,
+      "premium_sma_momentum": 9
+    },
+    "bands": {
+      "excellent": 80,
+      "good": 70,
+      "caution": 60,
+      "reject_below": 60
+    },
+    "caution": {
+      "threshold_boost": 0.05,
+      "persistence_mult": 1.25
+    },
+    "confidence": {
+      "min_for_full_trust": 0.55,
+      "reject_below": 0.30,
+      "engine_agree_bonus": 0.08,
+      "engine_disagree_penalty": 0.12,
+      "weights": {
+        "underlying_known": 0.20,
+        "macd_tag": 0.14,
+        "ema_tag": 0.14,
+        "vwap_tag": 0.14,
+        "sma_tag": 0.08,
+        "rsi_present": 0.08,
+        "volume_present": 0.08,
+        "greeks_present": 0.08,
+        "oi_present": 0.08
+      }
+    },
+    "auto_calibrate": false,
+    "auto_calibrate_min_samples": 80,
+    "auto_calibrate_clamps": {
+      "reject_below_min": 50,
+      "reject_below_max": 70,
+      "caution_min": 55,
+      "caution_max": 75
+    },
+    "separate_ce_pe_history": false,
+    "allow_single_leg_warm": false
+  },
+  "market_context": {
+    "volatility_regimes": {
+      "low": 0.15,
+      "medium": 0.3,
+      "high": 0.5
+    },
+    "trend_detection": {
+      "uptrend_threshold": 1.02,
+      "downtrend_threshold": 0.98,
+      "support_resistance_lookback": 20,
+      "min_data_for_context": 20
+    }
+  },
+  "direction_gate": {
+    "enabled": true,
+    "ema_fast_1m": 5,
+    "ema_slow_1m": 21,
+    "ema_fast_5m": 5,
+    "ema_slow_5m": 21,
+    "vwap_min_dist": 0.001,
+    "vwap_max_dist": 0.006,
+    "atr_min_pct": 0.0012,
+    "atr_max_pct": 0.008
+  },
+  "data_requirements": {
+    "min_data_for_signals": 20,
+    "max_data_retention": 500,
+    "graceful_startup_periods": {
+      "rsi": 14,
+      "volume_ma": 5,
+      "oi_ma": 5,
+      "vwap": 14,
+      "atr": 14
+    }
+  },
+  "_current_optimizations": {
+    "signal_quality": "ADAPTIVE v8.0 - Dynamic threshold + Dynamic persistence + Reversal Flip + IV Auto-Adjust",
+    "threshold_system": "Range 0.40-0.70, adjusts for IV/regime/Greeks/RSI/time/P&L",
+    "persistence_system": "Range 5-60 seconds, adjusts for IV/regime/score/volume/time",
+    "iv_auto_adjust": "High IV \u2192 Wider SL (1.5x), Higher TP (1.3x), Smaller size (0.7x)",
+    "entry_filters": "Score > threshold + persistence time + trend alignment + position check",
+    "exit_strategy": "SL 20% / TP 40% + EOD square-off + REVERSAL FLIP + IV-adjusted",
+    "reversal_flip": "Exit losing leg + flip when opposite clears live dynamic_THR + adaptive persistence and adverse >= min_loss_R * stop",
+    "streak_tracking": "Track consecutive wins/losses for psychology awareness",
+    "audio_alerts": "Sound notifications for signals, trades, flips",
+    "examples": {
+      "high_iv_volatile": "Threshold ~0.62, Persistence ~42s, SL=30%, TP=52%, Size=0.7x",
+      "low_iv_trending": "Threshold ~0.40, Persistence ~5s, SL=16%, TP=36%, Size=1.2x",
+      "high_score_surge": "Threshold ~0.55, Persistence ~5s",
+      "reversal_flip": "Hold PE losing >= 0.5R, CE score >= CE dynamic_THR with persistence done = EXIT PE + ENTER CE"
+    }
+  },
+  "_market_conditions": {
+    "current_iv": "44-78% (HIGH)",
+    "trend": "NEUTRAL/SIDEWAYS",
+    "volatility": "HIGH",
+    "strategy_focus": "Quality over quantity, avoid theta decay, institutional confirmations"
+  },
+  "instrument_overrides": {
+    "_comment": "Per-instrument INITIAL thresholds. These are FALLBACK values until self-calibration learns from signal distribution.",
+    "_calibration_note": "After ~50 signals, thresholds auto-calibrate to 70th percentile of signal scores (top 30% trigger)",
+    "MCX_CRUDEOIL": {
+      "_comment": "Main crude oil contract - high volatility commodity",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 15,
+      "stop_loss_pct": 0.2,
+      "target_pct": 0.4,
+      "signal_weights": {
+        "price_momentum": 0.28,
+        "greeks_edge": 0.20,
+        "volatility_edge": 0.14,
+        "volume_surge": 0.11,
+        "oi_momentum": 0.08,
+        "market_depth_bonus": 0.0,
+        "rsi_confirmation": 0.11,
+        "macd_confirmation": 0.08
+      }
+    },
+    "MCX_CRUDEOILM": {
+      "_comment": "Crude oil mini - same as main but smaller lot",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 15,
+      "stop_loss_pct": 0.2,
+      "target_pct": 0.4
+    },
+    "MCX_NATURALGAS": {
+      "_comment": "Natural gas - extremely volatile",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 20,
+      "stop_loss_pct": 0.25,
+      "target_pct": 0.5,
+      "signal_weights": {
+        "price_momentum": 0.29,
+        "greeks_edge": 0.17,
+        "volatility_edge": 0.16,
+        "volume_surge": 0.13,
+        "oi_momentum": 0.08,
+        "market_depth_bonus": 0.0,
+        "rsi_confirmation": 0.09,
+        "macd_confirmation": 0.08
+      }
+    },
+    "NFO_NIFTY": {
+      "_comment": "Nifty 50 index options - TUNED for less whipsaw",
+      "entry_threshold_ce": 0.6,
+      "entry_threshold_pe": 0.6,
+      "persistence_seconds": 30,
+      "stop_loss_pct": 0.25,
+      "target_pct": 0.4,
+      "signal_weights": {
+        "price_momentum": 0.23,
+        "greeks_edge": 0.25,
+        "volatility_edge": 0.11,
+        "volume_surge": 0.11,
+        "oi_momentum": 0.09,
+        "market_depth_bonus": 0.0,
+        "rsi_confirmation": 0.13,
+        "macd_confirmation": 0.08
+      }
+    },
+    "NFO_BANKNIFTY": {
+      "_comment": "Bank Nifty - self-calibrates from signal distribution",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 12,
+      "stop_loss_pct": 0.18,
+      "target_pct": 0.35,
+      "signal_weights": {
+        "price_momentum": 0.26,
+        "greeks_edge": 0.23,
+        "volatility_edge": 0.13,
+        "volume_surge": 0.11,
+        "oi_momentum": 0.09,
+        "market_depth_bonus": 0.0,
+        "rsi_confirmation": 0.10,
+        "macd_confirmation": 0.08
+      }
+    },
+    "NFO_FINNIFTY": {
+      "_comment": "Financial Nifty - self-calibrates from signal distribution",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 11,
+      "stop_loss_pct": 0.16,
+      "target_pct": 0.32
+    },
+    "MCX_GOLD": {
+      "_comment": "Gold - relatively stable commodity",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 12,
+      "stop_loss_pct": 0.15,
+      "target_pct": 0.3
+    },
+    "MCX_SILVER": {
+      "_comment": "Silver - more volatile than gold",
+      "entry_threshold_ce": 0.55,
+      "entry_threshold_pe": 0.55,
+      "persistence_seconds": 15,
+      "stop_loss_pct": 0.2,
+      "target_pct": 0.4
+    }
+  }
+}

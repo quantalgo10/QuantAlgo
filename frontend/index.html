@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    
+    <!-- Primary Meta Tags -->
+    <title>QuantAlgo - Options Trading Platform</title>
+    <meta name="title" content="QuantAlgo - Options Trading Platform" />
+    <meta name="description" content="Strategy-driven MCX/NSE options trading — signals, paper, and live execution" />
+    <meta name="keywords" content="trading, crude oil, MCX, options, algo trading, quantalgo" />
+    <meta name="author" content="QuantAlgo" />
+    
+    <!-- PWA Meta Tags -->
+    <meta name="theme-color" content="#7C3AED" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="QuantAlgo" />
+    <meta name="application-name" content="QuantAlgo" />
+    <meta name="msapplication-TileColor" content="#7C3AED" />
+    <meta name="msapplication-tap-highlight" content="no" />
+    
+    <!-- Favicon & Icons -->
+    <link rel="icon" type="image/png" href="/QA_Logo_PNG.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="152x152" href="/icons/icon-152x152.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="167x167" href="/icons/icon-152x152.png" />
+    
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="/manifest.json" />
+    
+    <!-- Splash Screens for iOS -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    
+    <!-- Open Graph / Social -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://quantalgo.info/" />
+    <meta property="og:title" content="QuantAlgo - Options Trading Platform" />
+    <meta property="og:description" content="Strategy-driven MCX/NSE options trading — signals, paper, and live execution" />
+    <meta property="og:image" content="https://quantalgo.info/QA_Logo_PNG.png" />
+    
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image" />
+    <meta property="twitter:url" content="https://quantalgo.info/" />
+    <meta property="twitter:title" content="QuantAlgo - Options Trading Platform" />
+    <meta property="twitter:description" content="Strategy-driven MCX/NSE options trading — signals, paper, and live execution" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+    
+    <!-- Register Service Worker -->
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then((registration) => {
+              console.log('✅ QuantAlgo PWA: Service Worker registered', registration.scope);
+            })
+            .catch((error) => {
+              console.warn('❌ QuantAlgo PWA: Service Worker registration failed', error);
+            });
+        });
+      }
+    </script>
+  </body>
+</html>

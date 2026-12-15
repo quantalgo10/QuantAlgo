@@ -1,0 +1,47 @@
+{
+  "_comment": "NOTIFICATION SETTINGS CONFIGURATION",
+  "_updated": "2025-08-04 - Initial notification settings",
+  "_version": "1.0",
+  
+  "telegram": {
+    "enabled": false,
+    "token": "",
+    "chat_id": "",
+    "alerts": {
+      "trade_signals": true,
+      "order_fills": true,
+      "stop_loss_hits": true,
+      "daily_summary": true
+    }
+  },
+  
+  "email": {
+    "enabled": false,
+    "user": "",
+    "pass": "",
+    "smtp_server": "smtp.gmail.com",
+    "smtp_port": 587,
+    "alerts": {
+      "trade_signals": true,
+      "order_fills": true,
+      "stop_loss_hits": true,
+      "daily_summary": true
+    }
+  },
+  
+  "desktop": {
+    "enabled": true,
+    "sound_alerts": true,
+    "popup_alerts": true
+  },
+  
+  "alert_settings": {
+    "min_trade_value": 500,
+    "rate_limit_seconds": 30,
+    "quiet_hours": {
+      "enabled": false,
+      "start": "22:00",
+      "end": "08:00"
+    }
+  }
+}

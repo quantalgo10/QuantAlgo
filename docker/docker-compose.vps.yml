@@ -1,0 +1,259 @@
+# VPS Docker Compose for QuantAlgo
+services:
+  # ============ CORE INFRASTRUCTURE ============
+  
+  postgres:
+    image: postgres:15-alpine
+    container_name: quantalgo-postgres
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-quantalgo_db}
+    # SECURITY: do NOT publish 5432 to the internet (ransomware wipe Dec 2026).
+    # App reaches Postgres on the Docker network only.
+    # ports:
+    #   - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-quantalgo_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: quantalgo-redis
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    command: redis-server --appendonly yes
+    # SECURITY: Redis must not be public (same incident class as PG ransomware).
+    # ports:
+    #   - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  questdb:
+    image: questdb/questdb:latest
+    container_name: quantalgo-questdb
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    ports:
+      - "9000:9000"
+      - "8812:8812"
+      - "9009:9009"
+    volumes:
+      - questdb_data:/var/lib/questdb
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/ || exit 0"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ============ MAIN APPLICATION ============
+  
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.vps
+    container_name: quantalgo-app
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    env_file:
+      - ../.env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      ENVIRONMENT: "production"
+      CORS_ALLOWED_ORIGINS: "https://quantalgo.rudrapriyam.in,https://quantalgo-api.rudrapriyam.in,https://quantalgo.info,https://www.quantalgo.info,https://api.quantalgo.info"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_NAME: "${DB_NAME:-quantalgo_db}"
+      DB_USER: "${DB_USER:-postgres}"
+      DB_PASSWORD: "${DB_PASSWORD:-postgres}"
+      # Override host .env DATABASE_URL=localhost so ErrorTrackerDB hits the compose Postgres.
+      DATABASE_URL: "postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-quantalgo_db}"
+      REDIS_URL: "redis://redis:6379/0"
+      # Override .env REDIS_HOST=localhost / REDIS_PORT=6380 (host-run). Inside Docker
+      # those point nowhere and CRUDE ticks never land in the Redis OC/Performance reads.
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      # Override .env localhost QuestDB hosts so ILP + PG wire hit the compose service.
+      QUESTDB_HTTP_HOST: "questdb"
+      QUESTDB_HTTP_PORT: "9000"
+      QUESTDB_ILP_HOST: "questdb"
+      QUESTDB_ILP_PORT: "9009"
+      QUESTDB_PG_HOST: "questdb"
+      QUESTDB_PG_PORT: "8812"
+      NSE_OPTION_CHAIN_URL: "http://nse-optionchain:8081"
+    ports:
+      - "8000:8000"
+    # Trading WS + Angel + Redis open many FDs; default soft limit 1024 causes
+    # "Too many open files" and wedged /health (login hangs).
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      questdb:
+        condition: service_healthy
+      nse-optionchain:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 3 http://127.0.0.1:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+
+  # ============ NSE OPTION CHAIN ============
+  
+  nse-optionchain:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.vps
+    container_name: quantalgo-nse-optionchain
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    env_file:
+      - ../.env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8081"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      REDIS_URL: "redis://redis:6379/0"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      ENVIRONMENT: "production"
+      CORS_ALLOWED_ORIGINS: "https://quantalgo.rudrapriyam.in,https://quantalgo-api.rudrapriyam.in,https://quantalgo.info,https://www.quantalgo.info,https://api.quantalgo.info"
+    ports:
+      - "8081:8081"
+    command: ["python", "option_chain_nse.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8081/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ============ MCX OPTION CHAIN WORKER ============
+
+  mcx-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.vps
+    container_name: quantalgo-mcx-worker
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    env_file:
+      - ../.env
+    environment:
+      REDIS_URL: "redis://redis:6379/0"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      PYTHONPATH: "/app:/app/src/tools:/app/src/mcxlib:/app/src"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_NAME: "${DB_NAME:-quantalgo_db}"
+      DB_USER: "${DB_USER:-postgres}"
+      DB_PASSWORD: "${DB_PASSWORD:-postgres}"
+      QUESTDB_HTTP_HOST: "questdb"
+      QUESTDB_HTTP_PORT: "9000"
+      QUESTDB_ILP_HOST: "questdb"
+      QUESTDB_ILP_PORT: "9009"
+      QUESTDB_PG_HOST: "questdb"
+      QUESTDB_PG_PORT: "8812"
+      ENVIRONMENT: "production"
+    command: ["python", "src/utils/option_chain_worker.py"]
+    # Worker has no HTTP server — inherited Dockerfile HEALTHCHECK (/health:8000) is wrong
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,redis; redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')).ping()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # ============ MONITORING ============
+  
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: quantalgo-prometheus
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: quantalgo-grafana
+    restart: unless-stopped
+    networks:
+      - quantalgo_default
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-quantalgo123}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres_data:
+  redis_data:
+  questdb_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  quantalgo_default:
+    external: true
+    name: quantalgo_default

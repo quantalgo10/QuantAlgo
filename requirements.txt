@@ -1,0 +1,106 @@
+# ============================================
+# QuantAlgo Trading System - Complete Dependencies
+# ============================================
+# Comprehensive requirements for the QuantAlgoTrading System
+# Generated: 2026-01-19
+# ============================================
+
+# ============ CORE WEB FRAMEWORK ============
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+starlette>=0.27.0
+python-multipart>=0.0.6
+
+# ============ ASYNC & REALTIME ============
+python-socketio[asyncio]>=5.8.0
+python-engineio>=4.5.0
+aiofiles>=23.1.0
+asyncpg>=0.28.0
+websocket-client>=1.6.0
+websockets>=11.0
+
+# ============ HTTP CLIENTS ============
+requests>=2.31.0
+httpx>=0.24.0
+aiohttp>=3.8.0
+
+# ============ DATA PROCESSING ============
+numpy>=1.24.0
+pandas>=2.0.0
+scipy>=1.10.0
+numba>=0.57.0
+
+# ============ DATABASES ============
+psycopg2-binary>=2.9.0
+sqlalchemy>=2.0.0
+redis>=4.5.0
+questdb>=1.0.0
+alembic>=1.12.0
+
+# ============ CONFIGURATION ============
+python-dotenv>=1.0.0
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+pytz>=2023.3
+
+# ============ BROKER INTEGRATION ============
+smartapi-python>=1.3.0
+pyotp>=2.8.0
+
+# ============ MONITORING & LOGGING ============
+prometheus-client>=0.17.0
+logzero>=1.7.0
+psutil>=5.9.0
+structlog>=23.1.0
+sentry-sdk[fastapi]>=1.35.0
+
+# ============ SCHEDULING ============
+apscheduler>=3.10.0
+
+# ============ SECURITY ============
+passlib>=1.7.4
+pyjwt>=2.8.0
+python-jose>=3.3.0
+cryptography>=43.0.0
+
+# ============ UTILITIES ============
+watchdog>=3.0.0
+tqdm>=4.65.0
+jinja2>=3.1.0
+json5>=0.9.0
+
+# ============ TESTING ============
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-mock>=3.11.0
+pytest-cov>=4.1.0
+
+# ============ VISUALIZATION (Optional) ============
+# Uncomment if using charting features
+# matplotlib>=3.7.0
+# plotly>=5.15.0
+# mplfinance>=0.12.0
+
+# ============ ADDITIONAL BROKERS (Optional) ============
+# Uncomment if using these brokers
+# python-binance>=1.0.0
+# ib_insync>=0.9.0
+# alpaca-trade-api>=3.0.0
+
+# ============ DEVELOPMENT DEPENDENCIES ============
+# For development and debugging
+# ipython>=8.0.0
+# ipdb>=0.13.0
+# black>=23.0.0
+# flake8>=6.0.0
+# mypy>=1.0.0
+
+# ============================================
+# NOTES:
+# ============================================
+# - Frontend (React/Vite) uses npm/package.json
+# - For minimal setup, see backend/requirements.txt
+# - For refined setup, see lib_setup/requirements_refined.txt
+# - This file includes all production + optional ML/analytics dependencies
+# - Python 3.11+ recommended
+# ============================================

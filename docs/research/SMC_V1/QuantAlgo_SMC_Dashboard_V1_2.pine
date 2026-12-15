@@ -1,0 +1,449 @@
+//@version=6
+strategy("QuantAlgo SMC Dashboard V1.2 | Fair Score + Risk",
+     overlay=true,
+     initial_capital=100000,
+     pyramiding=0,
+     commission_type=strategy.commission.percent,
+     commission_value=0.03,
+     slippage=1,
+     process_orders_on_close=true,
+     calc_on_every_tick=false,
+     max_boxes_count=100,
+     max_lines_count=100,
+     max_labels_count=100)
+
+//=============================================================================
+// QUANTALGO SMC V1.2 — CHART-TIMEFRAME RESEARCH STRATEGY
+// Use on a 5-minute underlying chart first (CRUDEOIL / index FUT preferred).
+// Long = BUY CE directional proxy; Short = BUY PE directional proxy.
+// Does NOT place actual option orders. Not financial advice — research only.
+//
+// V1.2 changes vs V1.1:
+// - Premium OFF no longer grants free +15 quality points (fair ablation).
+// - Configurable min quality (default 80 for E-mode; use 75 for looser).
+// - Max trades / day + cooldown after exit.
+// - Partial take-profit at 1R; runner to full RR; optional trail after 1R.
+// - Dashboard shows effective score max, premium mode, trades today.
+//=============================================================================
+
+//------------------------------- Inputs --------------------------------------
+groupQuick = "00. QUICK CONTROLS"
+usePremium = input.bool(false, "PREMIUM FILTER — ON / OFF", group=groupQuick,
+     tooltip="OFF = ignore CE/PE premium (ablation D). ON = require selected premium symbols (ablation E). Score never invents +15 when OFF.")
+minQuality = input.int(80, "Min quality score to enter", minval=50, maxval=100, group=groupQuick,
+     tooltip="Research E default 80. V1.1 used 75. Phantom premium points removed.")
+
+groupSMC = "01. SMC Structure"
+pivotLeft       = input.int(3, "Pivot left bars", minval=1, group=groupSMC)
+pivotRight      = input.int(2, "Pivot right bars", minval=1, group=groupSMC)
+obLookback      = input.int(8, "Order block search bars", minval=2, maxval=30, group=groupSMC)
+validBars       = input.int(12, "Setup validity bars", minval=2, group=groupSMC)
+minBodyATR      = input.float(0.8, "Displacement body / ATR", minval=0.1, step=0.1, group=groupSMC)
+requireSweep    = input.bool(true, "Require recent liquidity sweep", group=groupSMC)
+requireOverlap  = input.bool(true, "Require OB + FVG overlap", group=groupSMC)
+
+groupSR = "02. SUPPORT / RESISTANCE"
+showSR          = input.bool(true, "Show support / resistance", group=groupSR)
+srLineBars      = input.int(10, "Short line length (bars)", minval=2, maxval=100, group=groupSR)
+showSRLabels    = input.bool(true, "Show S / R labels", group=groupSR)
+
+groupConfirm = "03. Confirmation"
+fastLen         = input.int(5, "Fast EMA", minval=1, group=groupConfirm)
+slowLen         = input.int(21, "Slow EMA", minval=2, group=groupConfirm)
+rsiLen          = input.int(6, "RSI length", minval=2, group=groupConfirm)
+useVWAP         = input.bool(true, "Use VWAP filter", group=groupConfirm)
+useVolume       = input.bool(false, "Use volume confirmation", group=groupConfirm)
+volumeLen       = input.int(20, "Volume average length", minval=2, group=groupConfirm)
+
+groupPremium = "04. Optional Option Premium Confirmation"
+ceSymbol        = input.symbol("", "CE premium symbol", group=groupPremium)
+peSymbol        = input.symbol("", "PE premium symbol", group=groupPremium)
+premiumFast     = input.int(5, "Premium fast EMA", minval=1, group=groupPremium)
+premiumSlow     = input.int(13, "Premium slow EMA", minval=2, group=groupPremium)
+
+groupRisk = "05. Backtest Risk"
+atrLen          = input.int(14, "ATR length", minval=1, group=groupRisk)
+slATR           = input.float(1.5, "Stop loss ATR", minval=0.2, step=0.1, group=groupRisk)
+rr              = input.float(2.0, "Full target R:R", minval=0.5, step=0.1, group=groupRisk)
+partialAt1R     = input.bool(true, "Partial exit at 1R (50%)", group=groupRisk)
+trailAfter1R    = input.bool(true, "Trail stop after 1R hit", group=groupRisk)
+trailATR        = input.float(1.0, "Trail ATR after 1R", minval=0.2, step=0.1, group=groupRisk)
+maxTradesDay    = input.int(3, "Max entries per day", minval=1, maxval=20, group=groupRisk)
+cooldownBars    = input.int(3, "Cooldown bars after exit", minval=0, maxval=50, group=groupRisk)
+allowLong       = input.bool(true, "Enable BUY CE proxy", group=groupRisk)
+allowShort      = input.bool(true, "Enable BUY PE proxy", group=groupRisk)
+
+groupDisplay = "06. Display"
+showOB          = input.bool(true, "Show Order Blocks", group=groupDisplay)
+showFVG         = input.bool(true, "Show Fair Value Gaps", group=groupDisplay)
+showSignals     = input.bool(true, "Show entry labels", group=groupDisplay)
+showDashboard   = input.bool(true, "Show dashboard", group=groupDisplay)
+
+//------------------------------- Indicators ----------------------------------
+emaFast = ta.ema(close, fastLen)
+emaSlow = ta.ema(close, slowLen)
+rsiVal  = ta.rsi(close, rsiLen)
+atrVal  = ta.atr(atrLen)
+vwapVal = ta.vwap(hlc3)
+volAvg  = ta.sma(volume, volumeLen)
+
+trendBull = emaFast > emaSlow
+trendBear = emaFast < emaSlow
+vwapBull  = not useVWAP or close > vwapVal
+vwapBear  = not useVWAP or close < vwapVal
+volumeOK  = not useVolume or volume > volAvg
+rsiBull   = rsiVal > 50
+rsiBear   = rsiVal < 50
+
+// Premium feeds — only fetched when filter ON and symbol set.
+ceClose = usePremium and str.length(ceSymbol) > 0 ? request.security(ceSymbol, timeframe.period, close, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off) : na
+peClose = usePremium and str.length(peSymbol) > 0 ? request.security(peSymbol, timeframe.period, close, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off) : na
+ceFast = ta.ema(ceClose, premiumFast)
+ceSlow = ta.ema(ceClose, premiumSlow)
+peFast = ta.ema(peClose, premiumFast)
+peSlow = ta.ema(peClose, premiumSlow)
+
+// Actual premium momentum (false when premium OFF — do NOT treat OFF as pass for scoring).
+cePremiumMom = usePremium and not na(ceClose) and ceFast > ceSlow and ceClose > ceClose[1]
+pePremiumMom = usePremium and not na(peClose) and peFast > peSlow and peClose > peClose[1]
+
+// Gate for entries: if premium OFF, allow; if ON, require momentum.
+cePremiumGate = not usePremium or cePremiumMom
+pePremiumGate = not usePremium or pePremiumMom
+
+//---------------------------- Confirmed swings -------------------------------
+pivotH = ta.pivothigh(high, pivotLeft, pivotRight)
+pivotL = ta.pivotlow(low, pivotLeft, pivotRight)
+var float lastSwingHigh = na
+var float lastSwingLow = na
+if not na(pivotH)
+    lastSwingHigh := pivotH
+if not na(pivotL)
+    lastSwingLow := pivotL
+
+var line resistanceLine = na
+var line supportLine = na
+var label resistanceLabel = na
+var label supportLabel = na
+
+if showSR and not na(pivotH)
+    if not na(resistanceLine)
+        line.delete(resistanceLine)
+    if not na(resistanceLabel)
+        label.delete(resistanceLabel)
+    resistanceLine := line.new(
+         x1=bar_index - pivotRight, y1=pivotH,
+         x2=bar_index - pivotRight + srLineBars, y2=pivotH,
+         xloc=xloc.bar_index, extend=extend.none,
+         color=color.new(color.red, 5), width=2, style=line.style_solid)
+    if showSRLabels
+        resistanceLabel := label.new(
+             x=bar_index - pivotRight + srLineBars, y=pivotH,
+             text="R", xloc=xloc.bar_index,
+             style=label.style_label_left,
+             color=color.new(color.red, 15), textcolor=color.white, size=size.tiny)
+
+if showSR and not na(pivotL)
+    if not na(supportLine)
+        line.delete(supportLine)
+    if not na(supportLabel)
+        label.delete(supportLabel)
+    supportLine := line.new(
+         x1=bar_index - pivotRight, y1=pivotL,
+         x2=bar_index - pivotRight + srLineBars, y2=pivotL,
+         xloc=xloc.bar_index, extend=extend.none,
+         color=color.new(color.lime, 5), width=2, style=line.style_solid)
+    if showSRLabels
+        supportLabel := label.new(
+             x=bar_index - pivotRight + srLineBars, y=pivotL,
+             text="S", xloc=xloc.bar_index,
+             style=label.style_label_left,
+             color=color.new(color.green, 15), textcolor=color.white, size=size.tiny)
+
+sellSideSweep = not na(lastSwingLow) and low < lastSwingLow and close > lastSwingLow
+buySideSweep  = not na(lastSwingHigh) and high > lastSwingHigh and close < lastSwingHigh
+var int lastSellSweepBar = na
+var int lastBuySweepBar = na
+if sellSideSweep
+    lastSellSweepBar := bar_index
+if buySideSweep
+    lastBuySweepBar := bar_index
+
+recentSellSweep = not na(lastSellSweepBar) and bar_index - lastSellSweepBar <= validBars
+recentBuySweep  = not na(lastBuySweepBar) and bar_index - lastBuySweepBar <= validBars
+
+bullBOS = not na(lastSwingHigh) and close > lastSwingHigh and close[1] <= lastSwingHigh
+bearBOS = not na(lastSwingLow) and close < lastSwingLow and close[1] >= lastSwingLow
+
+bodySize = math.abs(close - open)
+bullDisplacement = close > open and bodySize >= minBodyATR * atrVal
+bearDisplacement = close < open and bodySize >= minBodyATR * atrVal
+
+//------------------------------ FVG detection -------------------------------
+newBullFVG = bar_index >= 2 and low > high[2]
+newBearFVG = bar_index >= 2 and high < low[2]
+
+var float bullFvgLow = na
+var float bullFvgHigh = na
+var int bullFvgBar = na
+var float bearFvgLow = na
+var float bearFvgHigh = na
+var int bearFvgBar = na
+var box bullFvgBox = na
+var box bearFvgBox = na
+
+if newBullFVG
+    bullFvgLow := high[2]
+    bullFvgHigh := low
+    bullFvgBar := bar_index
+    if showFVG
+        if not na(bullFvgBox)
+            box.delete(bullFvgBox)
+        bullFvgBox := box.new(bar_index - 2, bullFvgHigh, bar_index, bullFvgLow,
+             border_color=color.new(color.lime, 25), bgcolor=color.new(color.lime, 88), extend=extend.right)
+if newBearFVG
+    bearFvgLow := high
+    bearFvgHigh := low[2]
+    bearFvgBar := bar_index
+    if showFVG
+        if not na(bearFvgBox)
+            box.delete(bearFvgBox)
+        bearFvgBox := box.new(bar_index - 2, bearFvgHigh, bar_index, bearFvgLow,
+             border_color=color.new(color.red, 25), bgcolor=color.new(color.red, 88), extend=extend.right)
+
+bullFvgActive = not na(bullFvgBar) and bar_index - bullFvgBar <= validBars and close >= bullFvgLow
+bearFvgActive = not na(bearFvgBar) and bar_index - bearFvgBar <= validBars and close <= bearFvgHigh
+
+//--------------------------- Order block detection --------------------------
+var float bullObLow = na
+var float bullObHigh = na
+var int bullObBar = na
+var float bearObLow = na
+var float bearObHigh = na
+var int bearObBar = na
+var box bullObBox = na
+var box bearObBox = na
+
+bullStructureOK = bullBOS and bullDisplacement and (not requireSweep or recentSellSweep)
+bearStructureOK = bearBOS and bearDisplacement and (not requireSweep or recentBuySweep)
+
+if bullStructureOK
+    for i = 1 to obLookback
+        if close[i] < open[i]
+            bullObLow := low[i]
+            bullObHigh := open[i]
+            bullObBar := bar_index
+            if showOB
+                if not na(bullObBox)
+                    box.delete(bullObBox)
+                bullObBox := box.new(bar_index - i, bullObHigh, bar_index, bullObLow,
+                     border_color=color.new(color.teal, 15), bgcolor=color.new(color.teal, 86), extend=extend.right)
+            break
+
+if bearStructureOK
+    for i = 1 to obLookback
+        if close[i] > open[i]
+            bearObLow := open[i]
+            bearObHigh := high[i]
+            bearObBar := bar_index
+            if showOB
+                if not na(bearObBox)
+                    box.delete(bearObBox)
+                bearObBox := box.new(bar_index - i, bearObHigh, bar_index, bearObLow,
+                     border_color=color.new(color.orange, 15), bgcolor=color.new(color.orange, 86), extend=extend.right)
+            break
+
+if not na(bullObLow) and close < bullObLow
+    bullObLow := na
+    bullObHigh := na
+    bullObBar := na
+    if not na(bullObBox)
+        box.delete(bullObBox)
+        bullObBox := na
+if not na(bearObHigh) and close > bearObHigh
+    bearObLow := na
+    bearObHigh := na
+    bearObBar := na
+    if not na(bearObBox)
+        box.delete(bearObBox)
+        bearObBox := na
+
+bullObActive = not na(bullObBar) and bar_index - bullObBar <= validBars and not na(bullObLow)
+bearObActive = not na(bearObBar) and bar_index - bearObBar <= validBars and not na(bearObHigh)
+
+bullOverlapLow = math.max(nz(bullObLow, na), nz(bullFvgLow, na))
+bullOverlapHigh = math.min(nz(bullObHigh, na), nz(bullFvgHigh, na))
+bearOverlapLow = math.max(nz(bearObLow, na), nz(bearFvgLow, na))
+bearOverlapHigh = math.min(nz(bearObHigh, na), nz(bearFvgHigh, na))
+
+bullOverlap = bullObActive and bullFvgActive and not na(bullOverlapLow) and not na(bullOverlapHigh) and bullOverlapLow <= bullOverlapHigh
+bearOverlap = bearObActive and bearFvgActive and not na(bearOverlapLow) and not na(bearOverlapHigh) and bearOverlapLow <= bearOverlapHigh
+
+// Rejection: touch overlap zone + closed in trade direction (bullish/bearish candle).
+bullZoneTouch = bullOverlap and low <= bullOverlapHigh and high >= bullOverlapLow and close > open and close >= (bullOverlapLow + bullOverlapHigh) * 0.5
+bearZoneTouch = bearOverlap and high >= bearOverlapLow and low <= bearOverlapHigh and close < open and close <= (bearOverlapLow + bearOverlapHigh) * 0.5
+
+//------------------------------- Quality score ------------------------------
+// Max = 100 when premium ON; max = 85 when premium OFF (no phantom +15).
+scoreMax = usePremium ? 100 : 85
+
+ceScore = (recentSellSweep ? 15 : 0) +
+          (bullBOS ? 15 : 0) +
+          (bullObActive ? 10 : 0) +
+          (bullFvgActive ? 10 : 0) +
+          (bullOverlap ? 10 : 0) +
+          (trendBull ? 10 : 0) +
+          (rsiBull ? 5 : 0) +
+          (volume > volAvg ? 5 : 0) +
+          (cePremiumMom ? 15 : 0) +
+          (bullDisplacement ? 5 : 0)
+
+peScore = (recentBuySweep ? 15 : 0) +
+          (bearBOS ? 15 : 0) +
+          (bearObActive ? 10 : 0) +
+          (bearFvgActive ? 10 : 0) +
+          (bearOverlap ? 10 : 0) +
+          (trendBear ? 10 : 0) +
+          (rsiBear ? 5 : 0) +
+          (volume > volAvg ? 5 : 0) +
+          (pePremiumMom ? 15 : 0) +
+          (bearDisplacement ? 5 : 0)
+
+// Normalize threshold when premium OFF so "80/100" ≈ same strictness on 85-pt scale.
+effMinQuality = usePremium ? minQuality : int(math.round(minQuality * 85.0 / 100.0))
+
+//------------------------------- Trade limits --------------------------------
+var int tradesToday = 0
+var int lastTradeDay = na
+var int lastExitBar = na
+thisDay = year(time) * 10000 + month(time) * 100 + dayofmonth(time)
+if na(lastTradeDay) or thisDay != lastTradeDay
+    tradesToday := 0
+    lastTradeDay := thisDay
+
+if strategy.position_size == 0 and strategy.position_size[1] != 0
+    lastExitBar := bar_index
+
+inCooldown = not na(lastExitBar) and (bar_index - lastExitBar) < cooldownBars
+canTradeToday = tradesToday < maxTradesDay
+
+//------------------------------- Entry rules ---------------------------------
+ceSignal = allowLong and bullZoneTouch and trendBull and rsiBull and vwapBull and volumeOK and cePremiumGate and ceScore >= effMinQuality and (not requireOverlap or bullOverlap) and canTradeToday and not inCooldown
+peSignal = allowShort and bearZoneTouch and trendBear and rsiBear and vwapBear and volumeOK and pePremiumGate and peScore >= effMinQuality and (not requireOverlap or bearOverlap) and canTradeToday and not inCooldown
+
+newCeSignal = ceSignal and not ceSignal[1]
+newPeSignal = peSignal and not peSignal[1]
+
+if newCeSignal and strategy.position_size <= 0
+    strategy.close("BUY_PE")
+    strategy.entry("BUY_CE", strategy.long, comment="BUY CE proxy")
+    tradesToday += 1
+
+if newPeSignal and strategy.position_size >= 0
+    strategy.close("BUY_CE")
+    strategy.entry("BUY_PE", strategy.short, comment="BUY PE proxy")
+    tradesToday += 1
+
+// ATR risk on underlying = directional PROXY only (not option-premium SL).
+longStop   = strategy.position_avg_price - atrVal * slATR
+longTP1    = strategy.position_avg_price + atrVal * slATR * 1.0
+longTP2    = strategy.position_avg_price + atrVal * slATR * rr
+shortStop  = strategy.position_avg_price + atrVal * slATR
+shortTP1   = strategy.position_avg_price - atrVal * slATR * 1.0
+shortTP2   = strategy.position_avg_price - atrVal * slATR * rr
+
+var bool longHit1R = false
+var bool shortHit1R = false
+var float longTrail = na
+var float shortTrail = na
+
+if strategy.position_size > 0
+    if strategy.position_size[1] <= 0
+        longHit1R := false
+        longTrail := na
+    if high >= longTP1
+        longHit1R := true
+    if partialAt1R
+        strategy.exit("CE TP1", from_entry="BUY_CE", limit=longTP1, qty_percent=50, comment="CE partial 1R")
+    if longHit1R and trailAfter1R
+        candidate = close - atrVal * trailATR
+        longTrail := na(longTrail) ? math.max(longStop, candidate) : math.max(longTrail, candidate)
+        strategy.exit("CE SL/TP", from_entry="BUY_CE", stop=longTrail, limit=longTP2)
+    else
+        strategy.exit("CE SL/TP", from_entry="BUY_CE", stop=longStop, limit=longTP2)
+else
+    longHit1R := false
+    longTrail := na
+
+if strategy.position_size < 0
+    if strategy.position_size[1] >= 0
+        shortHit1R := false
+        shortTrail := na
+    if low <= shortTP1
+        shortHit1R := true
+    if partialAt1R
+        strategy.exit("PE TP1", from_entry="BUY_PE", limit=shortTP1, qty_percent=50, comment="PE partial 1R")
+    if shortHit1R and trailAfter1R
+        candidate = close + atrVal * trailATR
+        shortTrail := na(shortTrail) ? math.min(shortStop, candidate) : math.min(shortTrail, candidate)
+        strategy.exit("PE SL/TP", from_entry="BUY_PE", stop=shortTrail, limit=shortTP2)
+    else
+        strategy.exit("PE SL/TP", from_entry="BUY_PE", stop=shortStop, limit=shortTP2)
+else
+    shortHit1R := false
+    shortTrail := na
+
+//------------------------------- Chart plots ---------------------------------
+plot(emaFast, "EMA Fast", color=color.aqua, linewidth=2)
+plot(emaSlow, "EMA Slow", color=color.orange, linewidth=2)
+plot(useVWAP ? vwapVal : na, "VWAP", color=color.fuchsia, linewidth=2)
+
+plotshape(sellSideSweep, title="Sell-side liquidity sweep", style=shape.triangleup,
+     location=location.belowbar, color=color.lime, size=size.tiny, text="SSL")
+plotshape(buySideSweep, title="Buy-side liquidity sweep", style=shape.triangledown,
+     location=location.abovebar, color=color.red, size=size.tiny, text="BSL")
+plotshape(bullBOS, title="Bullish BOS", style=shape.labelup, location=location.belowbar,
+     color=color.new(color.green, 0), textcolor=color.white, size=size.tiny, text="BOS")
+plotshape(bearBOS, title="Bearish BOS", style=shape.labeldown, location=location.abovebar,
+     color=color.new(color.maroon, 0), textcolor=color.white, size=size.tiny, text="BOS")
+
+plotshape(showSignals and newCeSignal, title="BUY CE", style=shape.labelup,
+     location=location.belowbar, color=color.green, textcolor=color.white, text="BUY CE", size=size.small)
+plotshape(showSignals and newPeSignal, title="BUY PE", style=shape.labeldown,
+     location=location.abovebar, color=color.red, textcolor=color.white, text="BUY PE", size=size.small)
+
+//------------------------------- Dashboard -----------------------------------
+var table dash = table.new(position.top_right, 2, 17, border_width=1, frame_color=color.gray)
+
+f_cell(_row, _label, _value, _color) =>
+    table.cell(dash, 0, _row, _label, text_color=color.white, bgcolor=color.new(color.black, 0), text_size=size.small)
+    table.cell(dash, 1, _row, _value, text_color=color.white, bgcolor=_color, text_size=size.small)
+
+if barstate.islast and showDashboard
+    table.cell(dash, 0, 0, "QUANTALGO SMC V1.2", text_color=color.white, bgcolor=color.rgb(25, 65, 110), text_size=size.normal)
+    table.cell(dash, 1, 0, timeframe.period + " CHART", text_color=color.white, bgcolor=color.rgb(25, 65, 110), text_size=size.normal)
+    f_cell(1, "Market bias", trendBull ? "BULLISH" : trendBear ? "BEARISH" : "NEUTRAL", trendBull ? color.new(color.green, 15) : trendBear ? color.new(color.red, 15) : color.gray)
+    f_cell(2, "EMA fast/slow", trendBull ? "FAST > SLOW" : trendBear ? "FAST < SLOW" : "FLAT", trendBull ? color.green : trendBear ? color.red : color.gray)
+    f_cell(3, "VWAP", close > vwapVal ? "ABOVE" : "BELOW", close > vwapVal ? color.green : color.red)
+    f_cell(4, "RSI " + str.tostring(rsiLen), str.tostring(rsiVal, "#.0"), rsiVal > 50 ? color.green : color.red)
+    f_cell(5, "Liquidity", sellSideSweep ? "SELL-SIDE SWEEP" : buySideSweep ? "BUY-SIDE SWEEP" : "NONE", sellSideSweep ? color.green : buySideSweep ? color.red : color.gray)
+    f_cell(6, "Structure", bullBOS ? "BULL BOS" : bearBOS ? "BEAR BOS" : "NO BOS", bullBOS ? color.green : bearBOS ? color.red : color.gray)
+    f_cell(7, "Bull OB / FVG", bullOverlap ? "OVERLAP" : bullObActive ? "OB ACTIVE" : "NONE", bullOverlap ? color.green : color.gray)
+    f_cell(8, "Bear OB / FVG", bearOverlap ? "OVERLAP" : bearObActive ? "OB ACTIVE" : "NONE", bearOverlap ? color.red : color.gray)
+    f_cell(9, "CE quality", str.tostring(ceScore) + " / " + str.tostring(scoreMax) + " (need " + str.tostring(effMinQuality) + ")", ceScore >= effMinQuality ? color.green : color.gray)
+    f_cell(10, "PE quality", str.tostring(peScore) + " / " + str.tostring(scoreMax) + " (need " + str.tostring(effMinQuality) + ")", peScore >= effMinQuality ? color.red : color.gray)
+    f_cell(11, "Premium filter", usePremium ? (cePremiumMom or pePremiumMom ? "ON — MOM OK" : "ON — WAIT / SYMBOL") : "OFF — NO +15 PTS", usePremium ? color.new(color.blue, 20) : color.orange)
+    f_cell(12, "Trades today", str.tostring(tradesToday) + " / " + str.tostring(maxTradesDay) + (inCooldown ? " COOLDOWN" : ""), canTradeToday and not inCooldown ? color.green : color.orange)
+    f_cell(13, "SIGNAL", newCeSignal ? "BUY CE" : newPeSignal ? "BUY PE" : "WAIT", newCeSignal ? color.green : newPeSignal ? color.red : color.gray)
+    f_cell(14, "Resistance", na(lastSwingHigh) ? "N/A" : str.tostring(lastSwingHigh, format.mintick), color.new(color.red, 25))
+    f_cell(15, "Support", na(lastSwingLow) ? "N/A" : str.tostring(lastSwingLow, format.mintick), color.new(color.green, 25))
+    f_cell(16, "Tip", "Test on 5m + CRUDE/FUT; E = Premium ON + minQ 80", color.new(color.navy, 20))
+
+if barstate.islast and not showDashboard
+    table.clear(dash, 0, 0, 1, 16)
+
+//------------------------------- Alerts --------------------------------------
+alertcondition(newCeSignal, title="QuantAlgo BUY CE", message="QuantAlgo SMC V1.2: BUY CE proxy on {{ticker}} {{interval}}")
+alertcondition(newPeSignal, title="QuantAlgo BUY PE", message="QuantAlgo SMC V1.2: BUY PE proxy on {{ticker}} {{interval}}")
+alertcondition(sellSideSweep, title="Sell-side Liquidity Sweep", message="Sell-side liquidity sweep on {{ticker}} {{interval}}")
+alertcondition(buySideSweep, title="Buy-side Liquidity Sweep", message="Buy-side liquidity sweep on {{ticker}} {{interval}}")

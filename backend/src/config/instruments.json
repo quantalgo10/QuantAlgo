@@ -1,0 +1,220 @@
+{
+  "_comment": "INSTRUMENT CONFIGURATION - Supports dynamic exchange/instrument selection",
+  "_version": "1.1",
+  "_updated": "2025-12-20 11:16:59",
+  "_underlying_source_docs": "FUT = use futures price, SPOT = use index/stock spot price",
+  "exchanges": {
+    "MCX": {
+      "name": "Multi Commodity Exchange",
+      "segment": "MCX",
+      "instruments": {
+        "CRUDEOIL": {
+          "display_name": "Crude Oil",
+          "db_name": "CRUDEOIL",
+          "tick_size": 1,
+          "lot_size": 100,
+          "atm_interval": 50,
+          "futures_type": "FUTCOM",
+          "options_type": "OPTFUT",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "underlying_source": "FUT",
+          "trading_hours": {
+            "start": "09:00",
+            "end": "23:30"
+          },
+          "enabled": true
+        },
+        "NATURALGAS": {
+          "display_name": "Natural Gas",
+          "db_name": "NATURALGAS",
+          "tick_size": 0.1,
+          "lot_size": 1250,
+          "atm_interval": 5,
+          "futures_type": "FUTCOM",
+          "options_type": "OPTFUT",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "underlying_source": "FUT",
+          "trading_hours": {
+            "start": "09:00",
+            "end": "23:30"
+          },
+          "enabled": true
+        },
+        "CRUDEOILM": {
+          "display_name": "Crude Oil Mini",
+          "db_name": "CRUDEOILM",
+          "tick_size": 1,
+          "lot_size": 10,
+          "atm_interval": 50,
+          "futures_type": "FUTCOM",
+          "options_type": "OPTFUT",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "underlying_source": "FUT",
+          "trading_hours": {
+            "start": "09:00",
+            "end": "23:30"
+          },
+          "enabled": true
+        },
+        "GOLD": {
+          "display_name": "Gold",
+          "db_name": "GOLD",
+          "tick_size": 1,
+          "lot_size": 100,
+          "atm_interval": 100,
+          "futures_type": "FUTCOM",
+          "options_type": "OPTFUT",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "underlying_source": "FUT",
+          "trading_hours": {
+            "start": "09:00",
+            "end": "23:30"
+          },
+          "enabled": true
+        },
+        "SILVER": {
+          "display_name": "Silver",
+          "db_name": "SILVER",
+          "tick_size": 1,
+          "lot_size": 30,
+          "atm_interval": 500,
+          "futures_type": "FUTCOM",
+          "options_type": "OPTFUT",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "underlying_source": "FUT",
+          "trading_hours": {
+            "start": "09:00",
+            "end": "23:30"
+          },
+          "enabled": true
+        }
+      }
+    },
+    "NFO": {
+      "name": "NSE Futures & Options",
+      "segment": "NFO",
+      "instruments": {
+        "NIFTY": {
+          "display_name": "Nifty 50",
+          "db_name": "NIFTY",
+          "tick_size": 0.05,
+          "lot_size": 75,
+          "atm_interval": 50,
+          "futures_type": "FUTIDX",
+          "options_type": "OPTIDX",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "spot_token": "26000",
+          "spot_exchange": "NSE",
+          "options_exchange": "NFO",
+          "use_index_spot": true,
+          "underlying_source": "SPOT",
+          "trading_hours": {
+            "start": "09:15",
+            "end": "15:30"
+          },
+          "enabled": true
+        },
+        "BANKNIFTY": {
+          "display_name": "Bank Nifty",
+          "db_name": "BANKNIFTY",
+          "tick_size": 0.05,
+          "lot_size": 15,
+          "atm_interval": 100,
+          "futures_type": "FUTIDX",
+          "options_type": "OPTIDX",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "spot_token": "26009",
+          "spot_exchange": "NSE",
+          "options_exchange": "NFO",
+          "use_index_spot": true,
+          "underlying_source": "SPOT",
+          "trading_hours": {
+            "start": "09:15",
+            "end": "15:30"
+          },
+          "enabled": true
+        },
+        "FINNIFTY": {
+          "display_name": "Fin Nifty",
+          "db_name": "FINNIFTY",
+          "tick_size": 0.05,
+          "lot_size": 40,
+          "atm_interval": 50,
+          "futures_type": "FUTIDX",
+          "options_type": "OPTIDX",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "spot_token": "26037",
+          "spot_exchange": "NSE",
+          "options_exchange": "NFO",
+          "use_index_spot": true,
+          "underlying_source": "SPOT",
+          "trading_hours": {
+            "start": "09:15",
+            "end": "15:30"
+          },
+          "enabled": true
+        }
+      }
+    },
+    "BFO": {
+      "name": "BSE Futures & Options",
+      "segment": "BFO",
+      "instruments": {
+        "SENSEX": {
+          "display_name": "Sensex",
+          "db_name": "SENSEX",
+          "tick_size": 0.05,
+          "lot_size": 10,
+          "atm_interval": 100,
+          "futures_type": "FUTIDX",
+          "options_type": "OPTIDX",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "spot_token": "99919000",
+          "spot_exchange": "BSE",
+          "options_exchange": "BFO",
+          "use_index_spot": true,
+          "underlying_source": "SPOT",
+          "trading_hours": {
+            "start": "09:15",
+            "end": "15:30"
+          },
+          "enabled": true
+        },
+        "BANKEX": {
+          "display_name": "Bankex",
+          "db_name": "BANKEX",
+          "tick_size": 0.05,
+          "lot_size": 15,
+          "atm_interval": 100,
+          "futures_type": "FUTIDX",
+          "options_type": "OPTIDX",
+          "price_divisor": 100,
+          "strike_divisor": 1,
+          "spot_token": "99919012",
+          "spot_exchange": "BSE",
+          "options_exchange": "BFO",
+          "use_index_spot": true,
+          "underlying_source": "SPOT",
+          "trading_hours": {
+            "start": "09:15",
+            "end": "15:30"
+          },
+          "enabled": true
+        }
+      }
+    }
+  },
+  "defaults": {
+    "exchange": "MCX",
+    "instrument": "CRUDEOIL"
+  }
+}

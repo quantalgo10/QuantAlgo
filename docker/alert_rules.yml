@@ -1,0 +1,254 @@
+# Prometheus Alert Rules for QuantAlgo Trading System
+groups:
+  - name: trading_alerts
+    rules:
+      # Alert if daily loss exceeds threshold
+      - alert: HighDailyLoss
+        expr: quantalgo_daily_pnl_rupees{mode="live"} < -5000
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High daily loss detected"
+          description: "Daily P&L is {{ $value }} rupees"
+
+      # Alert if no trades for 30 minutes during market hours
+      - alert: NoTradesDetected
+        expr: increase(quantalgo_trades_total[30m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No trades in last 30 minutes"
+          description: "Trading system may be stuck"
+
+      # Alert if API latency is high
+      - alert: HighAPILatency
+        expr: histogram_quantile(0.95, rate(quantalgo_http_request_duration_seconds_bucket[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API latency"
+          description: "95th percentile latency is {{ $value }}s"
+
+  - name: infrastructure_alerts
+    rules:
+      # Alert if any critical component is down
+      - alert: ComponentUnhealthy
+        expr: quantalgo_component_status{component=~"postgresql|redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical component {{ $labels.component }} is unhealthy"
+
+      # Alert if CPU usage is high
+      - alert: HighCPUUsage
+        expr: quantalgo_cpu_percent > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage"
+          description: "CPU usage is {{ $value }}%"
+
+      # Alert if memory usage is high
+      - alert: HighMemoryUsage
+        expr: quantalgo_memory_usage_bytes{type="rss"} / 1024 / 1024 / 1024 > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Memory usage is {{ $value }}GB"
+
+      # Alert if tick rate drops (market data issue)
+      - alert: LowTickRate
+        expr: quantalgo_tick_rate_per_second < 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low tick rate detected"
+          description: "Tick rate is {{ $value }}/s - check market data feed"
+
+  # =========================================================================
+  # 🔥 CRITICAL TRADING ALERTS
+  # =========================================================================
+  - name: critical_trading_alerts
+    rules:
+      # Kill switch triggered
+      - alert: KillSwitchActivated
+        expr: quantalgo_kill_switch_active == 1
+        for: 0m
+        labels:
+          severity: critical
+          notify: telegram
+        annotations:
+          summary: "🚨 KILL SWITCH ACTIVATED"
+          description: "Trading has been halted. Manual intervention required."
+
+      # Consecutive losses threshold
+      - alert: ConsecutiveLosses
+        expr: quantalgo_consecutive_losses >= 3
+        for: 0m
+        labels:
+          severity: critical
+          notify: telegram
+        annotations:
+          summary: "🔴 3+ Consecutive Losses"
+          description: "{{ $value }} consecutive losing trades. Review strategy."
+
+      # Large single trade loss
+      - alert: LargeTradeLoss
+        expr: quantalgo_last_trade_pnl < -3000
+        for: 0m
+        labels:
+          severity: critical
+          notify: telegram
+        annotations:
+          summary: "💸 Large Trade Loss"
+          description: "Single trade loss of ₹{{ $value | humanize }}"
+
+      # Daily drawdown exceeds limit
+      - alert: DailyDrawdownExceeded
+        expr: quantalgo_daily_drawdown_rupees > 10000
+        for: 1m
+        labels:
+          severity: critical
+          notify: telegram
+        annotations:
+          summary: "📉 Daily Drawdown Limit Exceeded"
+          description: "Drawdown: ₹{{ $value | humanize }}. Consider stopping trading."
+
+  # =========================================================================
+  # 🔌 CONNECTION & DATA ALERTS
+  # =========================================================================
+  - name: connection_alerts
+    rules:
+      # Broker connection lost
+      - alert: BrokerDisconnected
+        expr: quantalgo_broker_connected == 0
+        for: 30s
+        labels:
+          severity: critical
+          notify: telegram
+        annotations:
+          summary: "🔌 Broker Connection Lost"
+          description: "Angel One SmartAPI connection is down"
+
+      # WebSocket disconnected
+      - alert: WebSocketDisconnected
+        expr: quantalgo_websocket_connected == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WebSocket Disconnected"
+          description: "Market data WebSocket is not connected"
+
+      # Redis connection lost
+      - alert: RedisDown
+        expr: quantalgo_component_status{component="redis"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis Connection Lost"
+          description: "Redis is unreachable - tick buffer may fail"
+
+      # PostgreSQL connection lost
+      - alert: PostgreSQLDown
+        expr: quantalgo_component_status{component="postgresql"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL Connection Lost"
+          description: "Database is unreachable - trades may not be saved"
+
+      # QuestDB connection lost
+      - alert: QuestDBDown
+        expr: quantalgo_component_status{component="questdb"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "QuestDB Connection Lost"
+          description: "Time-series database is unreachable"
+
+  # =========================================================================
+  # ⚡ PERFORMANCE ALERTS
+  # =========================================================================
+  - name: performance_alerts
+    rules:
+      # Signal processing too slow
+      - alert: SlowSignalProcessing
+        expr: histogram_quantile(0.95, rate(quantalgo_signal_processing_seconds_bucket[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Slow Signal Processing"
+          description: "95th percentile signal processing time is {{ $value }}s"
+
+      # Order execution latency high
+      - alert: HighOrderLatency
+        expr: histogram_quantile(0.95, rate(quantalgo_order_execution_seconds_bucket[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Order Latency"
+          description: "95th percentile order execution is {{ $value }}s"
+
+      # Error rate spike
+      - alert: HighErrorRate
+        expr: rate(quantalgo_http_requests_total{status=~"5.."}[5m]) / rate(quantalgo_http_requests_total[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Error Rate"
+          description: "{{ $value | humanizePercentage }} of requests are failing"
+
+      # Rate limiting triggered
+      - alert: RateLimitTriggered
+        expr: increase(quantalgo_rate_limit_exceeded_total[5m]) > 10
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "Rate Limiting Active"
+          description: "{{ $value }} requests rate-limited in last 5 minutes"
+
+  # =========================================================================
+  # 📊 MARKET HOURS ALERTS
+  # =========================================================================
+  - name: market_hours_alerts
+    rules:
+      # No activity during market hours (MCX: 9:00 AM - 11:30 PM IST)
+      - alert: NoMarketActivity
+        expr: |
+          (hour() >= 3 and hour() < 18) 
+          and increase(quantalgo_trades_total[30m]) == 0 
+          and quantalgo_trading_enabled == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No Trading Activity"
+          description: "Trading is enabled but no trades in 30+ minutes during market hours"
+
+      # Trading outside market hours
+      - alert: TradingOutsideHours
+        expr: |
+          (hour() < 3 or hour() >= 18) 
+          and increase(quantalgo_trades_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "Trading Outside Market Hours"
+          description: "Trades detected outside normal market hours"

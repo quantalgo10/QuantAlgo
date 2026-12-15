@@ -1,0 +1,54 @@
+{
+  "navigationFallback": {
+    "rewrite": "/index.html",
+    "exclude": ["/assets/*", "/*.js", "/*.css", "/*.ico", "/*.png", "/*.svg"]
+  },
+  "routes": [
+    {
+      "route": "/auth/*",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/dashboard",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/strategy",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/signals",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/option-chain",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/live-trade",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/paper-trade",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/performance",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/settings",
+      "rewrite": "/index.html"
+    },
+    {
+      "route": "/system-health",
+      "rewrite": "/index.html"
+    }
+  ],
+  "responseOverrides": {
+    "404": {
+      "rewrite": "/index.html",
+      "statusCode": 200
+    }
+  }
+}

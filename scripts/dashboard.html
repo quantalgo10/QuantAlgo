@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QuantAlgo Command Center</title>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --text-main: #e2e8f0;
+            --text-muted: #94a3b8;
+            --border: #334155;
+            --success: #4ade80;
+            --danger: #f87171;
+            --accent: #38bdf8;
+            --warning: #facc15;
+            --btn-hover: #293548;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: var(--bg-color);
+            color: var(--text-main);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            min-height: 100vh;
+            padding: 30px;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .header h1 {
+            font-size: 1.8rem;
+            font-weight: 600;
+        }
+
+        .header h1 span {
+            color: var(--accent);
+        }
+
+        .clock {
+            font-size: 1.1rem;
+            color: var(--text-muted);
+            font-family: 'Consolas', monospace;
+        }
+
+        .link-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 500;
+            background: rgba(74, 222, 128, 0.1);
+            border: 1px solid var(--success);
+            color: var(--success);
+        }
+
+        .link-status.offline {
+            background: rgba(248, 113, 113, 0.1);
+            border-color: var(--danger);
+            color: var(--danger);
+        }
+
+        .link-status .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 18px;
+            text-align: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .card-header {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-bottom: 10px;
+        }
+
+        .card-status {
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+
+        .status-online {
+            color: var(--success);
+        }
+
+        .status-offline {
+            color: var(--danger);
+        }
+
+        .indicator {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+        }
+
+        .bg-online {
+            background: var(--success);
+        }
+
+        .bg-offline {
+            background: var(--danger);
+        }
+
+        .section-title {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 15px;
+            color: var(--text-muted);
+        }
+
+        .btn-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+        }
+
+        button {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 18px;
+            color: var(--text-main);
+            cursor: pointer;
+            transition: all 0.2s;
+            font-family: inherit;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+
+        button:hover {
+            background: var(--btn-hover);
+            border-color: var(--accent);
+            transform: translateY(-2px);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .btn-title {
+            font-weight: 600;
+            font-size: 1rem;
+            margin-bottom: 4px;
+        }
+
+        .btn-desc {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+        }
+
+        .btn-dev .btn-title {
+            color: var(--accent);
+        }
+
+        .btn-prod .btn-title {
+            color: var(--success);
+        }
+
+        .btn-util .btn-title {
+            color: var(--warning);
+        }
+
+        .btn-danger .btn-title {
+            color: var(--danger);
+        }
+
+        #toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: var(--card-bg);
+            border: 1px solid var(--accent);
+            padding: 15px 25px;
+            border-radius: 8px;
+            color: var(--text-main);
+            transform: translateY(150%);
+            transition: transform 0.3s ease;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
+            z-index: 100;
+        }
+
+        /* RESOURCE MONITOR */
+        .res-container {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+
+        .res-card {
+            flex: 1;
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .donut {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            background: conic-gradient(var(--accent) 0% var(--percent, 0%), transparent var(--percent, 0%) 100%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        .donut::before {
+            content: '';
+            position: absolute;
+            width: 44px;
+            height: 44px;
+            background: var(--card-bg);
+            border-radius: 50%;
+        }
+
+        .donut span {
+            position: relative;
+            z-index: 1;
+            font-weight: 600;
+            font-size: 0.9rem;
+        }
+
+        .res-label {
+            font-size: 0.9rem;
+            color: var(--text-muted);
+        }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <h1>Quant<span>Algo</span> Command Center</h1>
+        <div style="display: flex; align-items: center; gap: 20px;">
+            <div id="link-status" class="link-status"><span class="dot"></span><span id="link-text">Checking...</span>
+            </div>
+            <div class="clock" id="clock">--:--:--</div>
+        </div>
+    </div>
+
+    <!-- Resource Monitor -->
+    <div class="res-container">
+        <div class="res-card">
+            <div class="res-label">CPU Usage</div>
+            <div class="donut" id="cpu-chart"><span id="cpu-val">0</span>%</div>
+        </div>
+        <div class="res-card">
+            <div class="res-label">RAM Usage</div>
+            <div class="donut" id="ram-chart"><span id="ram-val">0</span>%</div>
+        </div>
+    </div>
+
+    <p class="section-title">Service Status</p>
+    <div class="grid" id="status-grid">
+        <div class="card">
+            <div class="card-header">Loading...</div>
+        </div>
+    </div>
+
+    <p class="section-title">Quick Actions</p>
+    <div class="btn-grid">
+        <button class="btn-dev" onclick="runCmd('start', {mode: 'dev'})">
+            <span class="btn-title">Start Development</span>
+            <span class="btn-desc">Backend + Frontend (Hot Reload)</span>
+        </button>
+        <button class="btn-prod" onclick="runCmd('start', {mode: 'prod'})">
+            <span class="btn-title">Start Production</span>
+            <span class="btn-desc">Optimized Build</span>
+        </button>
+        <button class="btn-util" onclick="runCmd('docker', {action: 'up'})">
+            <span class="btn-title">Start Docker Services</span>
+            <span class="btn-desc">Postgres, Redis, QuestDB</span>
+        </button>
+        <button class="btn-danger" onclick="runCmd('stop', {})">
+            <span class="btn-title">Stop All Services</span>
+            <span class="btn-desc">Graceful shutdown</span>
+        </button>
+    </div>
+
+    <div id="toast">Command sent</div>
+
+    <script>
+        function updateClock() {
+            const now = new Date();
+            document.getElementById('clock').innerText = now.toLocaleTimeString('en-IN', { hour12: false });
+        }
+
+        function setLinkStatus(online) {
+            const el = document.getElementById('link-status');
+            const txt = document.getElementById('link-text');
+            if (online) {
+                el.classList.remove('offline');
+                txt.innerText = 'Connected';
+            } else {
+                el.classList.add('offline');
+                txt.innerText = 'Disconnected';
+            }
+        }
+
+        // PnL display helper
+        function formatPnL(val) {
+            if (val === undefined || val === null) return '--';
+            const num = parseFloat(val);
+            if (isNaN(num)) return '--';
+            const sign = num >= 0 ? '+' : '';
+            return sign + num.toFixed(2);
+        }
+
+        function updatePnLDisplay(pnl) {
+            const el = document.getElementById('pnl-value');
+            if (!el) return;
+            const val = parseFloat(pnl);
+            el.innerText = formatPnL(val);
+            if (val >= 0) {
+                el.style.color = '#4ade80';
+                el.style.textShadow = '0 0 10px rgba(74,222,128,0.3)';
+            } else {
+                el.style.color = '#ff3366';
+                el.style.textShadow = '0 0 10px rgba(255,51,102,0.3)';
+            }
+        }
+
+        window.showToast = function (msg) {
+            const t = document.getElementById('toast');
+            if (!t) return;
+            t.innerText = msg;
+            t.style.transform = 'translateY(0)';
+            setTimeout(() => t.style.transform = 'translateY(150%)', 3000);
+        }
+
+        window.fetchStatus = async function () {
+            try {
+                // Use a timeout for the fetch to detect hangs quickly
+                const controller = new AbortController();
+                // Increased timeout to 10000ms (10s) for slow systems
+                const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+                const res = await fetch('/api/status', { signal: controller.signal });
+                clearTimeout(timeoutId);
+
+                if (res.ok) {
+                    const data = await res.json();
+                    renderStatus(data);
+                    setLinkStatus(true);
+                } else {
+                    setLinkStatus(false);
+                }
+            } catch (e) {
+                if (e.name === 'AbortError') {
+                    console.warn("Status check timed out (slower than 10s)");
+                } else {
+                    console.error("Connection lost", e);
+                }
+                setLinkStatus(false);
+            }
+        }
+
+        window.renderStatus = function (status) {
+            const grid = document.getElementById('status-grid');
+            let html = '';
+
+            // Map status keys to display names
+            const items = [
+                { id: 'Postgres', name: 'Postgres DB' },
+                { id: 'QuestDB', name: 'Time-Series DB' },
+                { id: 'Redis', name: 'Redis Cache' },
+                { id: 'Docker', name: 'Docker' },
+                { id: 'Backend', name: 'Backend API' },
+                { id: 'Frontend', name: 'Frontend UI' },
+                { id: 'Tunnel', name: 'Cloudflare Tunnel' },
+                { id: 'Prometheus', name: 'Prometheus' },
+                { id: 'Grafana', name: 'Grafana' }
+            ];
+
+            items.forEach(function (item) {
+                const isUp = status[item.id];
+                const cls = isUp ? 'status-online' : 'status-offline';
+                const bg = isUp ? 'bg-online' : 'bg-offline';
+                const txt = isUp ? 'ONLINE' : 'OFFLINE';
+
+                // Simplified string concatenation
+                html += '<div class="card">';
+                html += '<div class="card-header">' + item.name + '</div>';
+                html += '<div class="card-status ' + cls + '">' + txt + '</div>';
+                html += '<div class="indicator ' + bg + '"></div>';
+                html += '</div>';
+            });
+            grid.innerHTML = html;
+
+            // Update Resources
+            if (status.System) {
+                updateChart('cpu', status.System.CPU);
+                updateChart('ram', status.System.RAM);
+            }
+        }
+
+        function updateChart(type, val) {
+            const el = document.getElementById(type + '-chart');
+            const txt = document.getElementById(type + '-val');
+            if (el && txt) {
+                el.style.setProperty('--percent', val + '%');
+                // Color change based on load
+                if (val > 80) el.style.background = 'conic-gradient(var(--danger) 0% ' + val + '%, transparent ' + val + '% 100%)';
+                else if (val > 50) el.style.background = 'conic-gradient(var(--warning) 0% ' + val + '%, transparent ' + val + '% 100%)';
+                else el.style.background = 'conic-gradient(var(--accent) 0% ' + val + '%, transparent ' + val + '% 100%)';
+
+                txt.innerText = val;
+            }
+        }
+
+        window.runCmd = async function (endpoint, params) {
+            showToast('Sending Command...');
+            try {
+                const qs = new URLSearchParams(params).toString();
+                // Use string concatenation to handle PowerShell variable expansion collision
+                const url = '/api/' + endpoint + '?' + qs;
+                await fetch(url, { method: 'POST' });
+                showToast('Command Executed');
+                setTimeout(fetchStatus, 1000);
+            } catch (e) {
+                showToast('Error Sending Command');
+            }
+        }
+
+        // Initial load and polling
+        setInterval(updateClock, 1000);
+        updateClock();
+        fetchStatus();
+        setInterval(fetchStatus, 5000);
+    </script>
+</body>
+
+</html>

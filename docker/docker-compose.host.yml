@@ -1,0 +1,14 @@
+# Host-accessible port mappings for local development when running the app on host
+services:
+  postgres:
+    ports:
+      - "5432:5432"
+  redis:
+    ports:
+      - "6379:6379"
+  questdb:
+    ports:
+      - "9000:9000"   # web console
+      - "8812:8812"   # PGWire
+      - "9009:9009"   # ILP TCP
+      - "9009:9009/udp" # ILP UDP
