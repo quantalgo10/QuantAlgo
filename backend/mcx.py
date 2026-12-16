@@ -1057,12 +1057,46 @@ async def subscribe_ohlc(sid, data):
         min_bars = _chart_min_candles()
         # Options: need a meaningful today session (or whatever QuestDB has)
         min_opt = max(20, min(60, min_bars // 4))
+
+        def _series_has_gap(series, max_gap_min: float = 3.0) -> bool:
+            """True if consecutive 1m bars jump by more than max_gap_min (chart cliff)."""
+            if not series or len(series) < 3:
+                return False
+            prev = None
+            for b in series:
+                ts = (b or {}).get('timestamp') or (b or {}).get('ts')
+                if ts is None:
+                    continue
+                try:
+                    if isinstance(ts, (int, float)):
+                        tsf = float(ts)
+                        if tsf > 1e12:
+                            tsf /= 1000.0
+                        dt = datetime.utcfromtimestamp(tsf)
+                    else:
+                        dt = pd.to_datetime(ts, utc=True).to_pydatetime().replace(tzinfo=None)
+                    if prev is not None:
+                        gap_m = (dt - prev).total_seconds() / 60.0
+                        if gap_m > max_gap_min:
+                            return True
+                    prev = dt
+                except Exception:
+                    continue
+            return False
+
         try:
+            gap_fut = _series_has_gap(cached.get('fut') or [])
             need_history = (
                 before_fut < min_bars
                 or before_ce < min_opt
                 or before_pe < min_opt
+                or gap_fut
             )
+            if gap_fut:
+                logger.warning(
+                    f"📊 Chart series has time gap (fut={before_fut}) — "
+                    "forcing QuestDB backfill to remove cliff"
+                )
             if need_history:
                 logger.info(
                     f"📊 Cache thin for {interval} "
@@ -3925,7 +3959,10 @@ def _get_cached_candles(interval: str) -> dict:
         if not fut_data and spot_data:
             fut_data = spot_data
 
-        # Option premiums are not continuous across sessions — never ship yesterday CE/PE
+        # Ship today-since-open only. Yesterday bars inflate counts so the history
+        # gate skips hydrate, then live ticks paint a 15:30→11:xx diagonal gap.
+        fut_data = _filter_bars_since_session_open(fut_data)
+        spot_data = _filter_bars_since_session_open(spot_data)
         ce_data = _filter_bars_since_session_open(list(_ohlc_cache[interval].get('CE', [])))
         pe_data = _filter_bars_since_session_open(list(_ohlc_cache[interval].get('PE', [])))
         
@@ -4028,15 +4065,40 @@ def seed_stream_ohlc_cache_from_1m_rows(
         if bucket is None:
             return {'ok': False, 'error': f'missing bucket {ttype}/{iv}'}
         existing_n = len(bucket)
-        # Never replace a longer live series with a shorter Redis rebuild
-        if existing_n > 0 and len(bars) <= existing_n:
-            logger.info(
-                f"📈 Chart OHLC seed kept richer {ttype}/{iv}: "
-                f"have={existing_n} new={len(bars)}"
-            )
-            return {'ok': False, 'n': existing_n, 'skipped': 'not_richer'}
-        bucket.clear()
-        bucket.extend(bars)
+        # History/QuestDB/Angel cold-start: MERGE by minute so mid-session holes
+        # (stream pause → cliff at 11:25→13:10) get filled even if count isn't bigger.
+        # Redis rebuilds stay count-guarded so a short rebuild can't wipe live series.
+        merge_sources = ('questdb', 'history', 'angel_cold_start', 'questdb_gapfill')
+        if src in merge_sources and existing_n > 0:
+            by_ts = {}
+            for b in bucket:
+                key = str((b or {}).get('ts') or (b or {}).get('timestamp') or '')
+                if key:
+                    by_ts[key] = b
+            for b in bars:
+                key = str((b or {}).get('ts') or (b or {}).get('timestamp') or '')
+                if key:
+                    by_ts[key] = b  # incoming history wins on same minute
+            merged = [by_ts[k] for k in sorted(by_ts.keys())][-_OHLC_CACHE_SIZE:]
+            if len(merged) <= existing_n and len(bars) < existing_n:
+                logger.info(
+                    f"📈 Chart OHLC merge kept {ttype}/{iv}: "
+                    f"have={existing_n} incoming={len(bars)} merged={len(merged)}"
+                )
+                return {'ok': False, 'n': existing_n, 'skipped': 'not_richer'}
+            bucket.clear()
+            bucket.extend(merged)
+            bars = merged
+        else:
+            # Never replace a longer live series with a shorter Redis rebuild
+            if existing_n > 0 and len(bars) <= existing_n:
+                logger.info(
+                    f"📈 Chart OHLC seed kept richer {ttype}/{iv}: "
+                    f"have={existing_n} new={len(bars)}"
+                )
+                return {'ok': False, 'n': existing_n, 'skipped': 'not_richer'}
+            bucket.clear()
+            bucket.extend(bars)
         # Index chart uses SPOT as underlying — mirror into FUT when FUT is thinner
         if ttype == 'SPOT':
             fut = _ohlc_cache.get(iv, {}).get('FUT')
@@ -4237,8 +4299,21 @@ def _hydrate_ohlc_cache_from_questdb(interval: str, minutes_back: int = 240) -> 
     underlying_rows = 0
     for ttype in hydrate_types:
         token_filter = ''
-        # CE/PE: today since cash open only — yesterday option premiums cliff into today
+        # Prefer today-since-open lookback so yesterday bars don't fake a "full" chart
         lookback_m = int(minutes_back)
+        try:
+            import pytz
+            from datetime import datetime as _dt
+            _ist = pytz.timezone('Asia/Kolkata')
+            _now = _dt.now(_ist)
+            _open = _now.replace(hour=9, minute=15, second=0, microsecond=0)
+            if _now >= _open:
+                lookback_m = max(30, int((_now - _open).total_seconds() / 60) + 5)
+            else:
+                lookback_m = 30
+        except Exception:
+            lookback_m = min(lookback_m, 400)
+
         if ttype in ('CE', 'PE'):
             leg_tok = _leg_token(ttype)
             if not leg_tok:
@@ -4250,21 +4325,13 @@ def _hydrate_ohlc_cache_from_questdb(interval: str, minutes_back: int = 240) -> 
             # Escape single quotes in token (numeric tokens are fine)
             safe_tok = leg_tok.replace("'", "''")
             token_filter = f" AND token = '{safe_tok}' "
-            try:
-                import pytz
-                from datetime import datetime as _dt
-                _ist = pytz.timezone('Asia/Kolkata')
-                _now = _dt.now(_ist)
-                _open = _now.replace(hour=9, minute=15, second=0, microsecond=0)
-                if _now >= _open:
-                    lookback_m = max(30, int((_now - _open).total_seconds() / 60) + 5)
-                else:
-                    lookback_m = 30
-            except Exception:
-                lookback_m = min(lookback_m, 400)
             logger.info(
                 f"📊 Chart hydrate {ttype} filtered to ATM token={leg_tok} "
                 f"today-only lookback={lookback_m}m"
+            )
+        else:
+            logger.info(
+                f"📊 Chart hydrate {ttype} today-only lookback={lookback_m}m"
             )
 
         sql = (

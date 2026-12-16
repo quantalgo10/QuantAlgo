@@ -185,10 +185,9 @@ const CandlestickChart = ({
         )
       })
 
-    // Options: drop yesterday IST bars — overnight premium gaps look like a vertical cliff.
-    // Index/FUT keep multi-day history (prices are continuous).
-    const isOptionChart = /CE$|PE$/i.test(String(symbol || ''))
-    if (isOptionChart && rows.length > 2) {
+    // Drop prior IST day for ALL chart legs. Overnight (or missing morning hydrate)
+    // leaves a 15:30→live diagonal gap on index/FUT as well as option cliffs.
+    if (rows.length > 2) {
       const lastDay = istDayKey(rows[rows.length - 1][0])
       const sameDay = rows.filter(([t]) => istDayKey(t) === lastDay)
       if (sameDay.length >= 5) {
