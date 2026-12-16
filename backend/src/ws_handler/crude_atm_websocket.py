@@ -754,6 +754,10 @@ class CrudeATMWebSocket:
                         f"✅ Phase 2 history gate passed — CE={ce_n} PE={pe_n} "
                         f"(need {min_bars})"
                     )
+                    try:
+                        self._fanout_chart_candles()
+                    except Exception:
+                        pass
                     break
 
                 remaining = gate_deadline - time.time()
@@ -1461,7 +1465,8 @@ class CrudeATMWebSocket:
                 safe_emit_from_thread(sio, 'initial_candles', payload)
             logger.info(
                 f"📡 Chart candles fan-out (subscribers={len(peers)}) "
-                f"FUT={payload['count']['fut']}"
+                f"FUT={payload['count']['fut']} CE={payload['count']['ce']} "
+                f"PE={payload['count']['pe']}"
             )
         except Exception as e:
             logger.error(f"Chart candles fan-out failed: {e}", exc_info=True)
@@ -1581,8 +1586,9 @@ class CrudeATMWebSocket:
 
     def _bootstrap_candles_from_questdb(self, minutes_back: int = 90) -> int:
         """
-        Seed CE/PE 1m bars from QuestDB tick_data (no Angel).
+        Seed CE/PE 1m bars from QuestDB mcx_ticks (no Angel).
         On VPS this is the reliable backfill when getCandleData is rate-limited.
+        Must use mcx_ticks (SSOT) — tick_data table does not exist → HTTP 400.
         """
         try:
             import requests
@@ -1591,33 +1597,65 @@ class CrudeATMWebSocket:
         if not self.token_type_map:
             return 0
 
+        instrument = str(getattr(self, 'instrument_name', None) or '').strip().upper()
+        if not instrument:
+            logger.warning("QuestDB candle bootstrap skipped — instrument_name empty")
+            return 0
+
         host = os.getenv('QUESTDB_HTTP_HOST', os.getenv('QUESTDB_HOST', 'questdb'))
         port = os.getenv('QUESTDB_HTTP_PORT', '9000')
+        if str(host).startswith('http://') or str(host).startswith('https://'):
+            base = str(host).rstrip('/')
+        else:
+            base = f"http://{host}:{port}"
+
+        # Option premiums: prefer today since cash open (avoid yesterday cliffs)
+        lookback_default = int(minutes_back)
+        try:
+            ist = pytz.timezone('Asia/Kolkata')
+            now_ist = datetime.now(ist)
+            open_ist = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+            if now_ist >= open_ist:
+                lookback_default = max(30, int((now_ist - open_ist).total_seconds() / 60) + 5)
+        except Exception:
+            pass
+
         frames = {}
         for token, ttype in list(self.token_type_map.items()):
-            if str(ttype).upper() not in ('CE', 'PE') or not token:
+            ttype_u = str(ttype).upper()
+            if ttype_u not in ('CE', 'PE') or not token:
                 continue
-            # QuestDB SAMPLE BY needs enough ticks; empty is fine
+            safe_tok = str(token).replace("'", "''")
+            lookback_m = lookback_default
+            # Filter by ATM token — symbol alone mixes all strikes into one chart
             sql = (
                 "SELECT timestamp, first(ltp) AS open, max(ltp) AS high, "
                 "min(ltp) AS low, last(ltp) AS close, last(volume) AS volume "
-                f"FROM tick_data WHERE token = '{token}' "
-                f"AND timestamp > dateadd('m', -{int(minutes_back)}, now()) "
+                f"FROM mcx_ticks WHERE symbol = '{instrument}' AND type = '{ttype_u}' "
+                f"AND token = '{safe_tok}' "
+                f"AND timestamp > dateadd('m', -{int(lookback_m)}, now()) "
                 "SAMPLE BY 1m ALIGN TO CALENDAR ORDER BY timestamp"
             )
             try:
                 resp = requests.get(
-                    f"http://{host}:{port}/exec",
+                    f"{base}/exec",
                     params={"query": sql},
                     timeout=8,
                 )
                 if resp.status_code != 200:
-                    logger.warning(f"QuestDB candle query HTTP {resp.status_code} for {ttype}")
+                    logger.warning(
+                        f"QuestDB candle query HTTP {resp.status_code} for {ttype_u}: "
+                        f"{(resp.text or '')[:160]}"
+                    )
                     continue
                 payload = resp.json()
                 cols = [c.get('name') for c in (payload.get('columns') or [])]
                 rows = payload.get('dataset') or []
                 if not cols or not rows:
+                    logger.info(
+                        f"📦 QuestDB mcx_ticks empty for {ttype_u} token={token} "
+                        f"lookback={lookback_m}m"
+                    )
                     continue
                 df = pd.DataFrame(rows, columns=cols)
                 if 'timestamp' not in df.columns or 'close' not in df.columns:
@@ -1629,15 +1667,42 @@ class CrudeATMWebSocket:
                 df = df.dropna(subset=['timestamp', 'close'])
                 if df.empty:
                     continue
-                frames[str(ttype).upper()] = df
-                logger.info(f"📦 QuestDB returned {len(df)} x 1m bars for {ttype} token={token}")
+                frames[ttype_u] = df
+                logger.info(
+                    f"📦 QuestDB mcx_ticks returned {len(df)} x 1m bars for "
+                    f"{ttype_u} token={token}"
+                )
             except Exception as e:
-                logger.warning(f"QuestDB candle bootstrap failed for {ttype}: {e}")
+                logger.warning(f"QuestDB candle bootstrap failed for {ttype_u}: {e}")
 
         if not frames:
             return 0
-        return self._seed_strategy_frames(frames, 'questdb')
 
+        seeded = self._seed_strategy_frames(frames, 'questdb')
+        # Also fill Socket.IO chart cache + push to open dashboards
+        try:
+            import mcx as mcx_mod
+            for ttype_u, df in frames.items():
+                rows = []
+                for _, row in df.iterrows():
+                    rows.append({
+                        'timestamp': row['timestamp'],
+                        'open': float(row['open']),
+                        'high': float(row['high']),
+                        'low': float(row['low']),
+                        'close': float(row['close']),
+                        'volume': float(row.get('volume', 0) or 0),
+                    })
+                mcx_mod.seed_stream_ohlc_cache_from_1m_rows(
+                    ttype_u,
+                    rows,
+                    source='questdb',
+                    interval='1min',
+                )
+            self._fanout_chart_candles()
+        except Exception as seed_err:
+            logger.warning(f"QuestDB→chart cache seed/fanout failed: {seed_err}")
+        return seeded
     def _run_angel_candle_bootstrap(self):
         """Angel history only — call from a background thread after rate-limit window."""
         if not self._angel_historical_bootstrap_enabled():
@@ -2105,6 +2170,12 @@ class CrudeATMWebSocket:
                 f"📊 Historical bootstrap done | CE={ce_n} PE={pe_n} bars "
                 f"(fetched_any={fetched_any})"
             )
+            # Chart may have subscribed empty while Angel was rate-limited — push now
+            if fetched_any:
+                try:
+                    self._fanout_chart_candles()
+                except Exception as fan_err:
+                    logger.warning(f"Post-Angel chart fan-out failed: {fan_err}")
             if ce_n < 26 or pe_n < 26:
                 logger.warning(
                     f"⚠️ History still thin (CE={ce_n} PE={pe_n} < 26) — "
@@ -2116,7 +2187,6 @@ class CrudeATMWebSocket:
             logger.error(f"❌ Error bootstrapping historical data: {e}")
             logger.error(traceback.format_exc())
             self._schedule_bootstrap_retry_if_needed()
-
     def _save_tick_buffer(self):
         """Legacy method - now using Redis tick buffer for high-performance storage"""
         # Skip CSV saving since we're using Redis for tick storage

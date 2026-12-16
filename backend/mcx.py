@@ -1047,18 +1047,27 @@ async def subscribe_ohlc(sid, data):
         
         logger.info(f"📊 Client {sid} subscribed to OHLC interval: {interval}")
         
-        # Hard gate: ensure ≥ CHART_MIN_CANDLES (default 200) before paint.
-        # Always run ensure when thin — Angel SPOT/FUT → chart cache.
+        # Hard gate: ensure ≥ CHART_MIN_CANDLES (default 200) for underlying,
+        # and enough CE/PE today bars so option charts are not live-only stubs.
         cached = _get_cached_candles(interval if interval in ('1min', '1m') else '1min')
         hydrated = False
         before_fut = len(cached.get('fut') or [])
+        before_ce = len(cached.get('ce') or [])
+        before_pe = len(cached.get('pe') or [])
         min_bars = _chart_min_candles()
+        # Options: need a meaningful today session (or whatever QuestDB has)
+        min_opt = max(20, min(60, min_bars // 4))
         try:
-            # Re-run gate every subscribe if under target (session restart / dismiss)
-            if before_fut < min_bars:
+            need_history = (
+                before_fut < min_bars
+                or before_ce < min_opt
+                or before_pe < min_opt
+            )
+            if need_history:
                 logger.info(
-                    f"📊 Cache thin for {interval} (fut={before_fut} < {min_bars}); "
-                    "running ensure_chart_history_ready..."
+                    f"📊 Cache thin for {interval} "
+                    f"(fut={before_fut}/{min_bars} ce={before_ce}/{min_opt} "
+                    f"pe={before_pe}/{min_opt}); running ensure_chart_history_ready..."
                 )
                 ws = getattr(app, 'ws', None)
                 if ws is not None and hasattr(ws, 'ensure_chart_history_ready'):
@@ -1067,6 +1076,15 @@ async def subscribe_ohlc(sid, data):
                             ws.ensure_chart_history_ready, min_bars
                         )
                     )
+                    # Option legs: QuestDB/Angel seed if still thin after underlying gate
+                    if hasattr(ws, '_seed_thin_option_chart_legs'):
+                        try:
+                            await asyncio.to_thread(
+                                ws._seed_thin_option_chart_legs, 120, min_opt
+                            )
+                            hydrated = True
+                        except Exception as opt_err:
+                            logger.warning(f"Option chart leg seed failed: {opt_err}")
                 else:
                     hydrated = bool(
                         await asyncio.to_thread(
@@ -1075,9 +1093,13 @@ async def subscribe_ohlc(sid, data):
                     )
             cached_1m = _get_cached_candles('1min')
             after_fut = len(cached_1m.get('fut') or [])
+            after_ce = len(cached_1m.get('ce') or [])
+            after_pe = len(cached_1m.get('pe') or [])
             logger.info(
-                f"📊 Chart history gate for {interval}: fut {before_fut}→{after_fut} "
-                f"(need {min_bars}, ensured={hydrated})"
+                f"📊 Chart history gate for {interval}: "
+                f"fut {before_fut}→{after_fut} ce {before_ce}→{after_ce} "
+                f"pe {before_pe}→{after_pe} (need fut>={min_bars} opt>={min_opt}, "
+                f"ensured={hydrated})"
             )
             if after_fut < min_bars:
                 und = _resolve_chart_underlying_type(getattr(app, 'ws', None) or object())
@@ -1089,7 +1111,6 @@ async def subscribe_ohlc(sid, data):
         except Exception as hydrate_err:
             logger.error(f"OHLC cache hydrate / history gate failed: {hydrate_err}")
             cached_1m = _get_cached_candles('1min')
-
         # Prefer the subscribed interval when higher TFs were resampled from 1m
         req_iv = interval if interval in _ohlc_cache else '1min'
         cached = _get_cached_candles(req_iv)
@@ -1139,7 +1160,12 @@ async def subscribe_ohlc(sid, data):
         )
 
         # If we just filled a thin cache, push the richer history to peers on same interval
-        if hydrated and payload['count']['fut'] > before_fut:
+        richer = (
+            payload['count']['fut'] > before_fut
+            or payload['count']['ce'] > before_ce
+            or payload['count']['pe'] > before_pe
+        )
+        if hydrated and richer:
             with _subscribers_lock:
                 peers = [
                     peer for peer, iv in _ohlc_subscribers.items()
@@ -1149,8 +1175,7 @@ async def subscribe_ohlc(sid, data):
                 try:
                     await sio.emit('initial_candles', payload, room=peer)
                 except Exception:
-                    pass
-        
+                    pass        
     except Exception as e:
         logger.error(f"Error in subscribe_ohlc: {e}")
         await sio.emit('error', {'message': str(e)}, room=sid)
